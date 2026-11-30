@@ -64,7 +64,9 @@
  * 0x001d     Client Characteristic Configuration
  * 0x001f   HID SCI Information (Read) - SCI variant
  *
- * followed by a Battery Service with the Battery Level characteristic.
+ * followed by a Battery Service with the Battery Level characteristic, the
+ * PnP ID variant adding a Device Information Service at 0x001f with the
+ * PnP ID characteristic at 0x0020.
  *
  * The Client Characteristic Configuration descriptors following a
  * characteristic with no other descriptor are not discovered with Find
@@ -99,6 +101,10 @@ struct test_config {
 	uint8_t mode[2];
 	/* Number of HID SCI Mode notifications per mode */
 	unsigned int notifications;
+	/* Whether the IDs are expected from the PnP ID, instead of the ones
+	 * HoG is created with.
+	 */
+	bool pnp_id;
 	/* uHID event expected after the action */
 	uint32_t uhid_type;
 	const uint8_t *uhid_data;
@@ -306,9 +312,15 @@ static bool uhid_read(struct io *io, void *user_data)
 
 	if (ev.type == UHID_CREATE2) {
 		g_assert_cmpstr((char *) ev.u.create2.name, ==, "bluez-hog");
-		g_assert_cmpint(ev.u.create2.vendor, ==, 0x0002);
-		g_assert_cmpint(ev.u.create2.product, ==, 0x0001);
-		g_assert_cmpint(ev.u.create2.version, ==, 0x0001);
+		if (data->cfg->pnp_id) {
+			g_assert_cmpint(ev.u.create2.vendor, ==, 0x1234);
+			g_assert_cmpint(ev.u.create2.product, ==, 0x5678);
+			g_assert_cmpint(ev.u.create2.version, ==, 0x0100);
+		} else {
+			g_assert_cmpint(ev.u.create2.vendor, ==, 0x0002);
+			g_assert_cmpint(ev.u.create2.product, ==, 0x0001);
+			g_assert_cmpint(ev.u.create2.version, ==, 0x0001);
+		}
 		g_assert_cmpint(ev.u.create2.bus, ==, BUS_BLUETOOTH);
 		g_assert_cmpint(ev.u.create2.rd_size, ==, REPORT_MAP_LEN);
 
@@ -510,6 +522,9 @@ static void test_teardown(const void *user_data)
 #define READ_OUTPUT_REF		READ(0x11, 0x01, 0x02)
 #define READ_FEATURE		READ(0x13, 0x00)
 #define READ_FEATURE_REF	READ(0x14, 0x01, 0x03)
+/* PnP ID: USB vendor 0x1234, product 0x5678, version 0x0100 */
+#define READ_PNP_ID		READ(0x21, 0x02, 0x34, 0x12, 0x78, 0x56, \
+					0x00, 0x01)
 #define READ_INPUT_CCC		READ(0x0d, 0x00, 0x00)
 #define ENABLE_INPUT_CCC	WRITE(0x0d, 0x01, 0x00)
 #define READ_SCI_MODE		READ(0x1c, 0x00)
@@ -634,6 +649,30 @@ static const struct iovec setup_basic[] = {
 			0x1c, 0x00, 0x12, 0x1d, 0x00, 0x19, 0x2a),
 	IOV_DATA(0x08, 0x1d, 0x00, 0x1e, 0x00, 0x03, 0x28),
 	IOV_DATA(0x01, 0x08, 0x1d, 0x00, 0x0a),
+	DISC_HID_DESC,
+};
+
+/* The basic layout followed by a Device Information Service */
+static const struct iovec setup_pnp_id[] = {
+	DISC_MTU,
+	DISC_SR_FEATURES,
+	IOV_DATA(0x10, 0x01, 0x00, 0xff, 0xff, 0x00, 0x28),
+	IOV_DATA(0x11, 0x06, 0x01, 0x00, 0x1a, 0x00, 0x12, 0x18, 0x1b,
+			0x00, 0x1e, 0x00, 0x0f, 0x18, 0x1f, 0x00, 0x21,
+			0x00, 0x0a, 0x18),
+	IOV_DATA(0x10, 0x22, 0x00, 0xff, 0xff, 0x00, 0x28),
+	IOV_DATA(0x01, 0x10, 0x22, 0x00, 0x0a),
+	DISC_SECONDARY,
+	IOV_DATA(0x08, 0x01, 0x00, 0x21, 0x00, 0x02, 0x28),
+	IOV_DATA(0x01, 0x08, 0x01, 0x00, 0x0a),
+	IOV_DATA(0x08, 0x01, 0x00, 0x21, 0x00, 0x03, 0x28),
+	DISC_HID_CHRC_1,
+	IOV_DATA(0x08, 0x16, 0x00, 0x21, 0x00, 0x03, 0x28),
+	IOV_DATA(0x09, 0x07, 0x18, 0x00, 0x12, 0x19, 0x00, 0x33, 0x2a,
+			0x1c, 0x00, 0x12, 0x1d, 0x00, 0x19, 0x2a, 0x20,
+			0x00, 0x02, 0x21, 0x00, 0x50, 0x2a),
+	IOV_DATA(0x08, 0x21, 0x00, 0x21, 0x00, 0x03, 0x28),
+	IOV_DATA(0x01, 0x08, 0x21, 0x00, 0x0a),
 	DISC_HID_DESC,
 };
 
@@ -825,6 +864,12 @@ static const struct test_config cfg_none = {
 static const struct test_config cfg_attach = {
 	.action = ACT_NONE,
 	.creates = 1,
+};
+
+static const struct test_config cfg_pnp_id_attach = {
+	.action = ACT_NONE,
+	.creates = 1,
+	.pnp_id = true,
 };
 
 static const struct test_config cfg_multi_attach = {
@@ -1104,6 +1149,20 @@ int main(int argc, char *argv[])
 			NOTIFY(0x0c, INPUT_REPORT));
 
 	/* Characteristic GGIT, the discovery being done by bt_gatt_client */
+	define_test("/hog/pnp-id", setup_pnp_id, &cfg_pnp_id_attach,
+			READ_PROTO_MODE,
+			READ_REPORT_MAP,
+			READ_EXT_REPORT_REF,
+			READ_INFO,
+			READ_INPUT,
+			READ_INPUT_REF,
+			READ_OUTPUT,
+			READ_OUTPUT_REF,
+			READ_FEATURE,
+			READ_FEATURE_REF,
+			READ_PNP_ID,
+			READ_INPUT_CCC,
+			ENABLE_INPUT_CCC);
 	define_test("HOGP/RH/CGGIT/CHA/BV-01-C [Characteristic GGIT - Report "
 			"Map - RH]",
 			setup_basic, &cfg_attach,
