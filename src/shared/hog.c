@@ -61,6 +61,10 @@
 
 #define HID_INFO_SIZE			4
 
+#define DIS_UUID16		0x180A
+#define DIS_PNP_ID_UUID		0x2A50
+#define PNP_ID_SIZE		7
+
 struct bt_hog {
 	int			ref_count;
 	char			*name;
@@ -78,6 +82,7 @@ struct bt_hog {
 	uint16_t		bcdhid;
 	uint8_t			bcountrycode;
 	uint16_t		info_handle;
+	uint16_t		pnp_id_handle;
 	uint16_t		proto_mode_handle;
 	uint16_t		cp_handle;
 	uint8_t			flags;
@@ -1335,6 +1340,74 @@ void bt_hog_set_ids(struct bt_hog *hog, uint16_t vendor, uint16_t product,
 		bt_hog_set_ids(entry->data, vendor, product, version);
 }
 
+static void pnp_id_read_cb(bool success, uint8_t att_ecode,
+					const uint8_t *value, uint16_t length,
+					void *user_data)
+{
+	struct bt_hog *hog = user_data;
+	struct iovec iov = { (void *)value, length };
+	uint8_t source;
+
+	if (!success) {
+		DBG(hog, "PnP ID read failed: 0x%02x", att_ecode);
+		return;
+	}
+
+	if (length < PNP_ID_SIZE) {
+		DBG(hog, "Malformed PnP ID: length %u", length);
+		return;
+	}
+
+	cache_value(hog, hog->pnp_id_handle, value, length);
+
+	if (!util_iov_pull_u8(&iov, &source) ||
+			!util_iov_pull_le16(&iov, &hog->vendor) ||
+			!util_iov_pull_le16(&iov, &hog->product) ||
+			!util_iov_pull_le16(&iov, &hog->version))
+		return;
+
+	DBG(hog, "source: 0x%02X vendor: 0x%04X product: 0x%04X "
+			"version: 0x%04X", source, hog->vendor, hog->product,
+			hog->version);
+}
+
+static void foreach_dis_chrc(struct gatt_db_attribute *attr, void *user_data)
+{
+	struct bt_hog *hog = user_data;
+	bt_uuid_t uuid, pnp_id_uuid;
+	uint16_t value_handle;
+
+	gatt_db_attribute_get_char_data(attr, NULL, &value_handle, NULL,
+					NULL, &uuid);
+
+	bt_uuid16_create(&pnp_id_uuid, DIS_PNP_ID_UUID);
+	if (!bt_uuid_cmp(&pnp_id_uuid, &uuid))
+		hog->pnp_id_handle = value_handle;
+}
+
+static void foreach_dis_service(struct gatt_db_attribute *attr,
+							void *user_data)
+{
+	gatt_db_service_foreach_char(attr, foreach_dis_chrc, user_data);
+}
+
+/* Read the PnP ID of the Device Information Service, if any, so the uHID
+ * device is created with the vendor, product and version of the device
+ * even on the first connection, when they are not known yet.
+ */
+static void read_pnp_id(struct bt_hog *hog)
+{
+	bt_uuid_t uuid;
+
+	hog->pnp_id_handle = 0;
+
+	bt_uuid16_create(&uuid, DIS_UUID16);
+	gatt_db_foreach_service(hog->db, &uuid, foreach_dis_service, hog);
+
+	if (hog->pnp_id_handle)
+		read_char(hog, hog->pnp_id_handle, true, pnp_id_read_cb, hog);
+}
+
 static void discovery_idle(void *user_data)
 {
 	struct bt_hog *hog = user_data;
@@ -1375,6 +1448,9 @@ bool bt_hog_attach(struct bt_hog *hog, struct bt_gatt_client *client)
 
 	DBG(hog, "HoG discovering characteristics");
 	gatt_db_service_foreach_char(hog->attr, foreach_hog_chrc, hog);
+
+	if (!created)
+		read_pnp_id(hog);
 
 	/* Create the uHID device once every request is complete, including
 	 * the ones made once others complete, e.g. the CCC once the Report
