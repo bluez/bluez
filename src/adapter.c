@@ -10011,10 +10011,10 @@ load:
 
 	load_config(adapter);
 	fix_storage(adapter);
+	load_defaults(adapter);
 	load_drivers(adapter);
 	btd_profile_foreach(probe_profile, adapter);
 	clear_blocked(adapter);
-	load_defaults(adapter);
 	load_devices(adapter);
 
 	/* restore Service Changed CCC value for bonded devices */
