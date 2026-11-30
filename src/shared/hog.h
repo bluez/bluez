@@ -46,6 +46,11 @@ bool bt_hog_set_debug(struct bt_hog *hog, bt_hog_debug_func_t func,
 void bt_hog_set_ids(struct bt_hog *hog, uint16_t vendor, uint16_t product,
 							uint16_t version);
 
+/* Accept a Report Map longer than the 512 octets an attribute value may
+ * have, as exposed by some non-compliant devices. Disabled by default.
+ */
+void bt_hog_set_long_report_map(struct bt_hog *hog, bool enable);
+
 bool bt_hog_attach(struct bt_hog *hog, struct bt_gatt_client *client);
 void bt_hog_detach(struct bt_hog *hog, bool force);
 

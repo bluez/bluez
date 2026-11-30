@@ -56,6 +56,13 @@
 #define HOG_PROTO_MODE_BOOT    0
 #define HOG_PROTO_MODE_REPORT  1
 
+/* Some peripherals expose a Report Map longer than the 512 octets an
+ * attribute value may have (Core v5.4, Vol 3, Part F, Section 3.2.9).
+ * When enabled, accept up to the size of HID descriptor UHID_CREATE2 can
+ * take.
+ */
+#define HOG_REPORT_MAP_LONG_MAX_LEN	4096
+
 #define HOG_INFO_FLAG_SCI_SUPPORTED	0x04
 #define HOG_INFO_FLAG_SCI_LOW_POWER	0x08
 
@@ -88,6 +95,7 @@ struct bt_hog {
 	uint16_t		report_map_handle;
 	uint8_t			*report_map;
 	uint16_t		report_map_len;
+	uint16_t		report_map_max_len;
 	uint16_t		sci_mode_handle;
 	uint8_t			sci_mode_props;
 	unsigned int		sci_mode_id;
@@ -151,7 +159,8 @@ static void db_value_cb(struct gatt_db_attribute *attr, int err,
  * The requests are cancelled by cancelling all the requests of the client,
  * which is a clone owned by hog, once detached.
  */
-static void read_char(struct bt_hog *hog, uint16_t handle, bool cache,
+static void read_char_max_len(struct bt_hog *hog, uint16_t handle,
+				bool cache, uint16_t max_len,
 				bt_gatt_client_read_callback_t func, void *data)
 {
 	if (cache) {
@@ -169,9 +178,16 @@ static void read_char(struct bt_hog *hog, uint16_t handle, bool cache,
 		}
 	}
 
-	if (!bt_gatt_client_read_value(hog->client, handle, func, data,
-								NULL))
+	if (!bt_gatt_client_read_long_value_max_len(hog->client, handle, 0,
+						max_len, func, data, NULL))
 		DBG(hog, "Could not read handle 0x%04x", handle);
+}
+
+static void read_char(struct bt_hog *hog, uint16_t handle, bool cache,
+				bt_gatt_client_read_callback_t func, void *data)
+{
+	read_char_max_len(hog, handle, cache, BT_ATT_MAX_VALUE_LEN, func,
+									data);
 }
 
 /* Cache a static value in the gatt_db, see read_char */
@@ -1103,7 +1119,9 @@ static void foreach_hog_chrc(struct gatt_db_attribute *attr, void *user_data)
 		 * handled by reading it with Read Blob, unless cached.
 		 */
 		hog->report_map_handle = value_handle;
-		read_char(hog, value_handle, true, report_map_read_cb, hog);
+		read_char_max_len(hog, value_handle, true,
+					hog->report_map_max_len,
+					report_map_read_cb, hog);
 
 		gatt_db_service_foreach_desc(attr, foreach_hog_external, hog);
 		return;
@@ -1194,6 +1212,7 @@ static struct bt_hog *hog_new(int fd, const char *name, uint16_t vendor,
 	hog->version = version;
 	hog->type = type;
 	hog->attr = attr;
+	hog->report_map_max_len = BT_ATT_MAX_VALUE_LEN;
 
 	return hog;
 }
@@ -1220,6 +1239,7 @@ static void foreach_hog_service(struct gatt_db_attribute *attr, void *user_data)
 	instance->debug_data = hog->debug_data;
 	instance->sci_mode_func = hog->sci_mode_func;
 	instance->sci_mode_data = hog->sci_mode_data;
+	instance->report_map_max_len = hog->report_map_max_len;
 
 	queue_push_tail(hog->instances, bt_hog_ref(instance));
 }
@@ -1333,6 +1353,21 @@ void bt_hog_set_ids(struct bt_hog *hog, uint16_t vendor, uint16_t product,
 	for (entry = queue_get_entries(hog->instances); entry;
 							entry = entry->next)
 		bt_hog_set_ids(entry->data, vendor, product, version);
+}
+
+void bt_hog_set_long_report_map(struct bt_hog *hog, bool enable)
+{
+	const struct queue_entry *entry;
+
+	if (!hog)
+		return;
+
+	hog->report_map_max_len = enable ? HOG_REPORT_MAP_LONG_MAX_LEN :
+							BT_ATT_MAX_VALUE_LEN;
+
+	for (entry = queue_get_entries(hog->instances); entry;
+							entry = entry->next)
+		bt_hog_set_long_report_map(entry->data, enable);
 }
 
 static void discovery_idle(void *user_data)
