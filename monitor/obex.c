@@ -61,6 +61,7 @@ struct obex_chan_data {
 	uint16_t index;
 	uint16_t handle;
 	uint8_t channel;
+	bool local_is_server;
 	char profile[32];
 };
 
@@ -76,7 +77,7 @@ struct obex_req_data {
 static struct obex_req_data obex_req_list[MAX_OBEX_REQ];
 
 void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
-							const char *profile)
+				bool local_is_server, const char *profile)
 {
 	int i, n = -1;
 
@@ -92,7 +93,9 @@ void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
 
 		if (obex_chan_list[i].index == index &&
 				obex_chan_list[i].handle == handle &&
-				obex_chan_list[i].channel == channel) {
+				obex_chan_list[i].channel == channel &&
+				obex_chan_list[i].local_is_server ==
+							local_is_server) {
 			n = i;
 			break;
 		}
@@ -104,6 +107,7 @@ void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
 	obex_chan_list[n].index = index;
 	obex_chan_list[n].handle = handle;
 	obex_chan_list[n].channel = channel;
+	obex_chan_list[n].local_is_server = local_is_server;
 
 	if (profile)
 		snprintf(obex_chan_list[n].profile,
@@ -113,8 +117,18 @@ void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
 		obex_chan_list[n].profile[0] = '\0';
 }
 
+/* local_is_server is the live RFCOMM session's known role for this
+ * channel (1 if the local host is the responder/server, 0 if the
+ * remote peer is, or -1 if the multiplexer's initiator hasn't been
+ * observed yet). Each device numbers its own RFCOMM server channels
+ * independently, so a channel learned from one peer's SDP record must
+ * not match a session whose server is actually the other peer, even
+ * if both happen to use the same channel number - skip a role
+ * mismatch rather than returning a false positive. Left unenforced
+ * (matching on channel number alone) when the role isn't known yet.
+ */
 bool obex_channel(uint16_t index, uint16_t handle, uint8_t channel,
-							const char **profile)
+				int local_is_server, const char **profile)
 {
 	int i;
 
@@ -128,6 +142,11 @@ bool obex_channel(uint16_t index, uint16_t handle, uint8_t channel,
 		if (obex_chan_list[i].index == index &&
 				obex_chan_list[i].handle == handle &&
 				obex_chan_list[i].channel == channel) {
+			if (local_is_server >= 0 &&
+					!!obex_chan_list[i].local_is_server !=
+							!!local_is_server)
+				continue;
+
 			if (profile)
 				*profile = obex_chan_list[i].profile;
 			return true;
@@ -269,6 +288,73 @@ void obex_remove_session(uint16_t index, uint16_t handle, uint16_t channel)
 	obex_clear_profile(index, handle, channel);
 }
 
+/* Drop every session's request/profile state for this index/handle,
+ * regardless of channel, used when the whole ACL link is going away
+ * (see obex_disconnect_handle()).
+ */
+void obex_remove_all_sessions(uint16_t index, uint16_t handle)
+{
+	int i;
+
+	for (i = 0; i < MAX_OBEX_REQ; i++) {
+		if (obex_req_list[i].index == index &&
+				obex_req_list[i].handle == handle)
+			memset(&obex_req_list[i], 0, sizeof(obex_req_list[i]));
+	}
+
+	for (i = 0; i < MAX_OBEX_PROFILE; i++) {
+		if (!obex_profile_list[i].channel)
+			continue;
+
+		if (obex_profile_list[i].index == index &&
+				obex_profile_list[i].handle == handle)
+			memset(&obex_profile_list[i], 0,
+					sizeof(obex_profile_list[i]));
+	}
+}
+
+/* RFCOMM DLCIs only use 6 bits (0-63), while channel values used for
+ * direct L2CAP OBEX sessions are either a raw dynamic CID (>= 0x0040)
+ * or an index into l2cap.c's channel table with the 0x8000 bit set
+ * (see l2cap_chan_key()), so this bound reliably tells the two apart.
+ */
+#define MAX_RFCOMM_DLCI 0x3f
+
+/* The RFCOMM multiplexer (DLCI 0) or its underlying L2CAP transport is
+ * being torn down, which takes every RFCOMM data channel multiplexed
+ * over it down with it, even though no per-channel DISC/DM is seen for
+ * each of them. Drop their request/profile state only, same as
+ * obex_remove_channel() would for a single channel, but keep the
+ * SDP-learned channel mappings so a future reconnect on the same ACL
+ * link doesn't need SDP repeated, and leave alone any unrelated direct
+ * L2CAP OBEX session sharing the same ACL handle.
+ */
+void obex_remove_rfcomm_sessions(uint16_t index, uint16_t handle)
+{
+	int i;
+
+	for (i = 0; i < MAX_OBEX_REQ; i++) {
+		if (obex_req_list[i].channel > MAX_RFCOMM_DLCI)
+			continue;
+
+		if (obex_req_list[i].index == index &&
+				obex_req_list[i].handle == handle)
+			memset(&obex_req_list[i], 0, sizeof(obex_req_list[i]));
+	}
+
+	for (i = 0; i < MAX_OBEX_PROFILE; i++) {
+		if (!obex_profile_list[i].channel ||
+				obex_profile_list[i].channel >
+							MAX_RFCOMM_DLCI)
+			continue;
+
+		if (obex_profile_list[i].index == index &&
+				obex_profile_list[i].handle == handle)
+			memset(&obex_profile_list[i], 0,
+					sizeof(obex_profile_list[i]));
+	}
+}
+
 void obex_disconnect_handle(uint16_t index, uint16_t handle)
 {
 	int i;
@@ -283,11 +369,7 @@ void obex_disconnect_handle(uint16_t index, uint16_t handle)
 						sizeof(obex_chan_list[i]));
 	}
 
-	for (i = 0; i < MAX_OBEX_REQ; i++) {
-		if (obex_req_list[i].index == index &&
-				obex_req_list[i].handle == handle)
-			memset(&obex_req_list[i], 0, sizeof(obex_req_list[i]));
-	}
+	obex_remove_all_sessions(index, handle);
 
 	for (i = 0; i < MAX_OBEX_PSM; i++) {
 		if (!obex_psm_list[i].psm)
@@ -297,16 +379,6 @@ void obex_disconnect_handle(uint16_t index, uint16_t handle)
 				obex_psm_list[i].handle == handle)
 			memset(&obex_psm_list[i], 0,
 						sizeof(obex_psm_list[i]));
-	}
-
-	for (i = 0; i < MAX_OBEX_PROFILE; i++) {
-		if (!obex_profile_list[i].channel)
-			continue;
-
-		if (obex_profile_list[i].index == index &&
-				obex_profile_list[i].handle == handle)
-			memset(&obex_profile_list[i], 0,
-					sizeof(obex_profile_list[i]));
 	}
 }
 
@@ -534,6 +606,7 @@ static uint16_t obex_de_uuid16(const uint8_t *data, uint32_t size)
  * attribute ID with an unrelated profile.
  */
 static bool obex_scan_proto_list(uint16_t index, uint16_t handle,
+				bool local_is_server,
 				const uint8_t *data, uint32_t size,
 				const char *profile)
 {
@@ -597,7 +670,8 @@ next:
 	}
 
 	if (have_obex && channel)
-		obex_add_channel(index, handle, channel, profile);
+		obex_add_channel(index, handle, channel, local_is_server,
+								profile);
 	else if (have_obex && psm)
 		obex_add_psm(index, handle, psm);
 
@@ -631,6 +705,7 @@ static bool obex_scan_svclass(const uint8_t *data, uint32_t size,
 }
 
 static void obex_scan_attr_list(uint16_t index, uint16_t handle,
+				bool local_is_server,
 				const uint8_t *data, uint32_t size)
 {
 	uint32_t pos = 0;
@@ -666,7 +741,9 @@ static void obex_scan_attr_list(uint16_t index, uint16_t handle,
 							sizeof(profile));
 			break;
 		case SDP_ATTR_PROTO_DESC_LIST:
-			if (obex_scan_proto_list(index, handle, attr_val,
+			if (obex_scan_proto_list(index, handle,
+							local_is_server,
+							attr_val,
 							attr_size, profile))
 				have_obex = true;
 			break;
@@ -687,7 +764,9 @@ static void obex_scan_attr_list(uint16_t index, uint16_t handle,
 
 				if (atype == SDP_DE_SEQ &&
 						obex_scan_proto_list(index,
-								handle, aval,
+								handle,
+								local_is_server,
+								aval,
 								avsize,
 								profile))
 					have_obex = true;
@@ -736,13 +815,20 @@ void obex_sdp_scan(const struct l2cap_frame *frame, const uint8_t *data,
 	const uint8_t *val;
 	uint32_t vsize;
 	uint32_t pos = 0;
+	/* This SDP response is answered by whichever device actually
+	 * hosts/advertises the service; frame->in is true when it was
+	 * received from the remote peer, meaning the remote is the SDP
+	 * (and RFCOMM) server for every channel/PSM scanned out of it.
+	 */
+	bool local_is_server = !frame->in;
 
 	if (!obex_de_next(data, size, &type, &val, &vsize) ||
 							type != SDP_DE_SEQ)
 		return;
 
 	if (!nested) {
-		obex_scan_attr_list(frame->index, frame->handle, val, vsize);
+		obex_scan_attr_list(frame->index, frame->handle,
+						local_is_server, val, vsize);
 		return;
 	}
 
@@ -758,7 +844,7 @@ void obex_sdp_scan(const struct l2cap_frame *frame, const uint8_t *data,
 
 		if (rtype == SDP_DE_SEQ)
 			obex_scan_attr_list(frame->index, frame->handle,
-							rval, rvsize);
+						local_is_server, rval, rvsize);
 
 		pos += relemlen;
 	}
