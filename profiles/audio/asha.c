@@ -55,6 +55,7 @@
 #define ASHA_MIN_MTU 163
 /* The default of 672 does not work */
 #define ASHA_CONNECTION_MTU 512
+#define ASHA_START_TIMEOUT 10
 
 /* HCI handles include zero; a zero cached interval means unknown. */
 #define ASHA_NUM_HANDLES 0x0f00
@@ -68,14 +69,32 @@ struct asha_adapter {
 static struct queue *asha_adapters;
 static struct queue *asha_streams;
 
+struct asha_start_wait {
+	bt_asha_cb_t callback;
+	void *user_data;
+	unsigned int source_id;
+	unsigned int retry_id;
+	int error;
+	bool connected;
+	bool sent;
+};
+
+struct connect_data {
+	struct bt_asha_device *asha_dev;
+};
+
 struct bt_asha_device {
 	struct bt_asha *asha;
 	struct btd_device *device;
 	struct media_transport *transport;
 
 	GIOChannel *io;
+	struct connect_data *connect_data;
 	uint16_t imtu, omtu;
 
+	struct bt_le_conn_event_len ce_previous, ce_requested;
+	bool ce_changed;
+	struct asha_start_wait *start_wait;
 	unsigned int resume_id;
 };
 
@@ -276,6 +295,239 @@ static void asha_adapter_remove(struct btd_profile *profile,
 	}
 }
 
+static void asha_start_wait_cancel(struct bt_asha_device *asha_dev)
+{
+	struct asha_start_wait *wait = asha_dev->start_wait;
+
+	if (!wait)
+		return;
+
+	asha_dev->start_wait = NULL;
+
+	if (wait->retry_id)
+		g_source_remove(wait->retry_id);
+
+	if (wait->source_id)
+		g_source_remove(wait->source_id);
+
+	g_free(wait);
+}
+
+static void asha_cancel_connect(struct bt_asha_device *asha_dev)
+{
+	if (!asha_dev->connect_data)
+		return;
+
+	asha_dev->connect_data->asha_dev = NULL;
+	asha_dev->connect_data = NULL;
+}
+
+static gboolean asha_start_wait_error(gpointer user_data)
+{
+	struct bt_asha_device *asha_dev = user_data;
+	struct asha_start_wait *wait = asha_dev->start_wait;
+	bt_asha_cb_t callback = wait->callback;
+	void *data = wait->user_data;
+	int err = wait->error;
+
+	wait->source_id = 0;
+	bt_asha_device_stop(asha_dev);
+
+	/* The owner callback may remove the device. */
+	if (callback)
+		callback(err, data);
+
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean asha_start_wait_timeout(gpointer user_data)
+{
+	struct bt_asha_device *asha_dev = user_data;
+
+	asha_dev->start_wait->error = -ETIMEDOUT;
+	return asha_start_wait_error(asha_dev);
+}
+
+static void asha_start_wait_fail(struct bt_asha_device *asha_dev, int err)
+{
+	struct asha_start_wait *wait = asha_dev->start_wait;
+
+	if (!wait || wait->error)
+		return;
+
+	if (wait->source_id)
+		g_source_remove(wait->source_id);
+
+	wait->error = err;
+	/* Do not call the owner from inside the HCI stream iteration. */
+	wait->source_id = g_idle_add(asha_start_wait_error, asha_dev);
+}
+
+static void asha_start_complete(int status, void *user_data)
+{
+	struct bt_asha_device *asha_dev = user_data;
+	struct asha_start_wait *wait = asha_dev->start_wait;
+	bt_asha_cb_t callback;
+	void *data;
+
+	if (!wait || wait->error)
+		return;
+
+	if (status) {
+		asha_start_wait_fail(asha_dev, -EIO);
+		return;
+	}
+
+	callback = wait->callback;
+	data = wait->user_data;
+	asha_start_wait_cancel(asha_dev);
+
+	if (callback)
+		callback(0, data);
+}
+
+static int asha_event_len_ready(struct bt_asha_device *asha_dev)
+{
+	struct bt_le_conn_event_len_state state = { .status = INT32_MIN };
+	socklen_t len = sizeof(state);
+	int fd = g_io_channel_unix_get_fd(asha_dev->io);
+
+	if (getsockopt(fd, SOL_BLUETOOTH, BT_LE_CONN_EVENT_LEN,
+							&state, &len) < 0)
+		return errno == ENOPROTOOPT ? 1 : -errno;
+
+	/* Older CE kernels return only the requested four-byte prefix. */
+	if (len == sizeof(state.request))
+		return 1;
+	if (len != sizeof(state))
+		return -EIO;
+	/* CE v1 did not shorten optlen after copying its four-byte value. */
+	if (state.status == INT32_MIN)
+		return 1;
+	if (state.status == -EINPROGRESS)
+		return 0;
+	if (state.status)
+		return state.status < 0 ? state.status : -EIO;
+	if (state.request.min < 12 || state.request.max < 12)
+		return -ECANCELED;
+
+	return 1;
+}
+
+static gboolean asha_start_wait_retry(gpointer user_data);
+
+static void asha_start_wait_try(struct bt_asha_device *asha_dev)
+{
+	struct asha_start_wait *wait = asha_dev->start_wait;
+	int ready;
+
+	if (!wait || wait->error || !wait->connected || wait->sent)
+		return;
+
+	ready = asha_event_len_ready(asha_dev);
+	if (ready < 0) {
+		asha_start_wait_fail(asha_dev, ready);
+		return;
+	}
+	if (!ready) {
+		/* The kernel publishes completion after the HCI event.
+		 * Query it again without blocking the main loop.
+		 */
+		if (!wait->retry_id)
+			wait->retry_id = g_timeout_add(20,
+					asha_start_wait_retry, asha_dev);
+		return;
+	}
+	if (wait->retry_id) {
+		g_source_remove(wait->retry_id);
+		wait->retry_id = 0;
+	}
+
+	asha_send_interval(asha_dev);
+
+	wait->sent = true;
+
+	if (bt_asha_start(asha_dev->asha, asha_start_complete, asha_dev))
+		asha_start_wait_fail(asha_dev, -EIO);
+}
+
+static gboolean asha_start_wait_retry(gpointer user_data)
+{
+	struct bt_asha_device *asha_dev = user_data;
+
+	asha_dev->start_wait->retry_id = 0;
+	asha_start_wait_try(asha_dev);
+	return G_SOURCE_REMOVE;
+}
+
+static void asha_start_wait_begin(struct bt_asha_device *asha_dev,
+					bt_asha_cb_t callback, void *user_data)
+{
+	struct asha_start_wait *wait;
+
+	wait = g_new0(struct asha_start_wait, 1);
+	wait->callback = callback;
+	wait->user_data = user_data;
+	asha_dev->start_wait = wait;
+	wait->source_id = g_timeout_add_seconds(ASHA_START_TIMEOUT,
+					asha_start_wait_timeout, asha_dev);
+}
+
+static int asha_request_event_len(struct bt_asha_device *asha_dev)
+{
+	struct bt_le_conn_event_len previous, requested;
+	socklen_t len = sizeof(previous);
+	int fd = g_io_channel_unix_get_fd(asha_dev->io);
+
+	if (getsockopt(fd, SOL_BLUETOOTH, BT_LE_CONN_EVENT_LEN,
+						&previous, &len) < 0)
+		return errno == ENOPROTOOPT ? 0 : -errno;
+
+	if (len != sizeof(previous))
+		return -EIO;
+
+	requested.min = MAX(previous.min, 12);
+	requested.max = MAX(previous.max, 12);
+	if (requested.min == previous.min && requested.max == previous.max)
+		return 0;
+
+	if (setsockopt(fd, SOL_BLUETOOTH, BT_LE_CONN_EVENT_LEN,
+					&requested, sizeof(requested)) < 0)
+		return -errno;
+
+	asha_dev->ce_previous = previous;
+	asha_dev->ce_requested = requested;
+	asha_dev->ce_changed = true;
+
+	return 0;
+}
+
+static void asha_release_event_len(struct bt_asha_device *asha_dev)
+{
+	struct bt_le_conn_event_len current;
+	socklen_t len = sizeof(current);
+	int fd;
+
+	if (!asha_dev->ce_changed)
+		return;
+
+	asha_dev->ce_changed = false;
+	fd = g_io_channel_unix_get_fd(asha_dev->io);
+	if (getsockopt(fd, SOL_BLUETOOTH, BT_LE_CONN_EVENT_LEN,
+						&current, &len) < 0 ||
+						len != sizeof(current))
+		return;
+
+	/* Leave a later request from another user of this link untouched. */
+	if (current.min != asha_dev->ce_requested.min ||
+				current.max != asha_dev->ce_requested.max)
+		return;
+
+	if (setsockopt(fd, SOL_BLUETOOTH, BT_LE_CONN_EVENT_LEN,
+			&asha_dev->ce_previous, sizeof(current)) < 0)
+		DBG("Could not restore ASHA event length: %s", strerror(errno));
+}
+
 static char *make_endpoint_path(struct bt_asha_device *asha_dev)
 {
 	char *path;
@@ -291,22 +543,23 @@ static char *make_endpoint_path(struct bt_asha_device *asha_dev)
 	return path;
 }
 
-struct connect_data {
-	struct bt_asha_device *asha_dev;
-	bt_asha_cb_t cb;
-	void *cb_user_data;
-};
-
 static void connect_cb(GIOChannel *io, GError *err, gpointer user_data)
 {
 	struct connect_data *conn_data = user_data;
 	struct bt_asha_device *asha_dev = conn_data->asha_dev;
 	GError *gerr = NULL;
 	uint32_t phys;
-	int fd;
+	int fd, ret;
+
+	if (!asha_dev)
+		return;
+
+	asha_dev->connect_data = NULL;
 
 	if (err) {
 		error("%s", err->message);
+
+		asha_start_wait_fail(asha_dev, -EIO);
 		return;
 	}
 
@@ -330,12 +583,14 @@ static void connect_cb(GIOChannel *io, GError *err, gpointer user_data)
 	if (setsockopt(fd, SOL_BLUETOOTH, BT_PHY, &phys, sizeof(phys)) < 0)
 		DBG("Could not set LE 2M PHY preference: %s", strerror(errno));
 
-	asha_dev->io = io;
+	ret = asha_request_event_len(asha_dev);
+	if (ret < 0) {
+		asha_start_wait_fail(asha_dev, ret);
+		return;
+	}
 
-	asha_send_interval(asha_dev);
-
-	bt_asha_start(asha_dev->asha, conn_data->cb,
-					conn_data->cb_user_data);
+	asha_dev->start_wait->connected = true;
+	asha_start_wait_try(asha_dev);
 }
 
 static int asha_connect_socket(struct bt_asha_device *asha_dev,
@@ -345,21 +600,22 @@ static int asha_connect_socket(struct bt_asha_device *asha_dev,
 	const bdaddr_t *src_addr;
 	struct connect_data *conn_data;
 
-	if (asha_dev->asha->state != ASHA_STOPPED) {
+	if (asha_dev->io || asha_dev->start_wait ||
+					asha_dev->asha->state != ASHA_STOPPED) {
 		error("ASHA device connect failed. Bad state %d",
 							asha_dev->asha->state);
-		return 0;
+		return -EBUSY;
 	}
 
 	conn_data = g_new0(struct connect_data, 1);
 	conn_data->asha_dev = asha_dev;
-	conn_data->cb = cb;
-	conn_data->cb_user_data = user_data;
+	asha_dev->connect_data = conn_data;
+	asha_start_wait_begin(asha_dev, cb, user_data);
 
 	src_addr = btd_adapter_get_address(
 			device_get_adapter(asha_dev->device));
 
-	if (!bt_io_connect(connect_cb, conn_data,
+	asha_dev->io = bt_io_connect(connect_cb, conn_data,
 				g_free, &gerr,
 				BT_IO_OPT_MODE, BT_IO_MODE_LE_FLOWCTL,
 				BT_IO_OPT_SOURCE_TYPE, BDADDR_LE_PUBLIC,
@@ -370,9 +626,13 @@ static int asha_connect_socket(struct bt_asha_device *asha_dev,
 				BT_IO_OPT_PSM, asha_dev->asha->psm,
 				BT_IO_OPT_OMTU, ASHA_MIN_MTU,
 				BT_IO_OPT_IMTU, ASHA_CONNECTION_MTU,
-				BT_IO_OPT_INVALID)) {
+				BT_IO_OPT_INVALID);
+	if (!asha_dev->io) {
 		error("Could not open L2CAP CoC socket: %s", gerr->message);
 		g_error_free(gerr);
+		asha_dev->connect_data = NULL;
+		g_free(conn_data);
+		asha_start_wait_cancel(asha_dev);
 		goto error;
 	}
 
@@ -404,9 +664,13 @@ unsigned int bt_asha_device_start(struct bt_asha_device *asha_dev,
 
 unsigned int bt_asha_device_stop(struct bt_asha_device *asha_dev)
 {
+	asha_start_wait_cancel(asha_dev);
+	asha_cancel_connect(asha_dev);
 	bt_asha_stop(asha_dev->asha);
+	bt_asha_state_reset(asha_dev->asha);
 
 	if (asha_dev->io) {
+		asha_release_event_len(asha_dev);
 		g_io_channel_shutdown(asha_dev->io, TRUE, NULL);
 		g_io_channel_unref(asha_dev->io);
 		asha_dev->io = NULL;
@@ -417,15 +681,17 @@ unsigned int bt_asha_device_stop(struct bt_asha_device *asha_dev)
 
 void bt_asha_device_state_reset(struct bt_asha_device *asha_dev)
 {
+	asha_start_wait_cancel(asha_dev);
+	asha_cancel_connect(asha_dev);
+
 	if (asha_dev->io) {
+		asha_release_event_len(asha_dev);
 		g_io_channel_shutdown(asha_dev->io, TRUE, NULL);
 		g_io_channel_unref(asha_dev->io);
 		asha_dev->io = NULL;
 	};
 
 	bt_asha_state_reset(asha_dev->asha);
-
-	asha_dev->resume_id = 0;
 }
 
 unsigned int bt_asha_device_device_get_resume_id(
@@ -437,6 +703,9 @@ unsigned int bt_asha_device_device_get_resume_id(
 enum bt_asha_state_t bt_asha_device_get_state(
 					struct bt_asha_device *asha_dev)
 {
+	if (asha_dev->start_wait)
+		return ASHA_STARTING;
+
 	return asha_dev->asha->state;
 }
 
@@ -610,6 +879,7 @@ static void asha_source_device_remove(struct btd_service *service)
 		asha_streams = NULL;
 	}
 
+	bt_asha_device_state_reset(asha_dev);
 	bt_asha_free(asha_dev->asha);
 	g_free(asha_dev);
 }
