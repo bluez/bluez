@@ -76,6 +76,7 @@ struct connect_data {
 	struct hfp_device *dev;
 	void (*cb)(int status, void *data);
 	void *cb_user_data;
+	const void *resume_token;
 };
 
 struct hfp_device {
@@ -133,6 +134,22 @@ static struct hfp_server *find_server(GSList *list, struct btd_adapter *a)
 
 		if (server->adapter == a)
 			return server;
+	}
+
+	return NULL;
+}
+
+static struct media_endpoint *find_server_endpoint(struct hfp_server *server,
+							uint8_t codec)
+{
+	GSList *l;
+
+	if (!server)
+		return NULL;
+
+	for (l = server->endpoints; l; l = l->next) {
+		if (media_endpoint_get_codec(l->data) == codec)
+			return l->data;
 	}
 
 	return NULL;
@@ -248,9 +265,21 @@ static void device_destroy(struct hfp_device *dev)
 
 	server = find_server(servers,
 		device_get_adapter(telephony_get_device(dev->telephony)));
-	if (server)
+	if (server) {
+		struct media_endpoint *ep;
+
+		/* Destroy the MediaTransport1 created for this device's SCO
+		 * audio, if any, so it does not linger after the device is
+		 * gone.
+		 */
+		ep = find_server_endpoint(server, dev->codec);
+		if (ep)
+			hfp_hf_clear_configuration(ep,
+					telephony_get_device(dev->telephony));
+
 		g_slist_foreach(server->endpoints, unregister_endpoint,
 					dev->telephony);
+	}
 
 	telephony_unregister_interface(dev->telephony);
 }
@@ -422,21 +451,38 @@ static bool hfp_hf_select_codec(uint8_t codec, void *user_data)
 	struct hfp_device *dev = user_data;
 	struct btd_adapter *adapter;
 	struct hfp_server *server;
-	GSList *l;
+	struct media_endpoint *ep;
 
 	DBG("Selecting codec: %u", codec);
 	adapter = device_get_adapter(telephony_get_device(dev->telephony));
 	server = find_server(servers, adapter);
-
-	for (l = server->endpoints; l; l = l->next) {
-		if (media_endpoint_get_codec(l->data) == codec) {
-			dev->codec = codec;
-			return true;
-		}
+	if (!server) {
+		error("No server found for adapter");
+		return false;
 	}
 
-	DBG("Unsupported codec: %u", codec);
-	return false;
+	ep = find_server_endpoint(server, codec);
+	if (!ep) {
+		DBG("Unsupported codec: %u", codec);
+		return false;
+	}
+
+	if (dev->codec != codec) {
+		/* A device only ever has one SCO connection at a time, so
+		 * the previous codec's transport, if any, is no longer
+		 * valid.
+		 */
+		struct media_endpoint *prev;
+
+		prev = find_server_endpoint(server, dev->codec);
+		if (prev)
+			hfp_hf_clear_configuration(prev,
+					telephony_get_device(dev->telephony));
+	}
+
+	dev->codec = codec;
+
+	return true;
 }
 
 static struct hfp_hf_callbacks hf_session_callbacks = {
@@ -1359,15 +1405,19 @@ static gboolean sco_start_cb(gpointer data)
 {
 	struct connect_data *connect_data = data;
 
-	if (connect_data && connect_data->cb) {
+	if (connect_data->dev->pending_connect == connect_data)
+		connect_data->dev->pending_connect = NULL;
+
+	if (connect_data->cb)
 		connect_data->cb(0, connect_data->cb_user_data);
-		g_free(connect_data);
-	}
+
+	g_free(connect_data);
 
 	return FALSE;
 }
 
-unsigned int hfp_hf_sco_start(struct hfp_device *dev, void *cb, void *user_data)
+unsigned int hfp_hf_sco_start(struct hfp_device *dev, void *cb,
+				void *user_data, const void *resume_token)
 {
 	bdaddr_t src, dst;
 	struct connect_data *connect_data;
@@ -1385,16 +1435,16 @@ unsigned int hfp_hf_sco_start(struct hfp_device *dev, void *cb, void *user_data)
 	connect_data->dev = dev;
 	connect_data->cb = cb;
 	connect_data->cb_user_data = user_data;
+	connect_data->resume_token = resume_token;
+	dev->pending_connect = connect_data;
 
 	src = telephony_get_src(dev->telephony);
 	dst = telephony_get_dst(dev->telephony);
 	if (!dev->sco_io) {
 		if (hfp_hf_request_codec_connection(dev->hf,
 						req_codec_connection_complete,
-						connect_data)) {
-			dev->pending_connect = connect_data;
+						connect_data))
 			goto done;
-		}
 
 		io = bt_io_connect(sco_connect_cb, connect_data, NULL, &err,
 			BT_IO_OPT_SOURCE_BDADDR, &src,
@@ -1404,6 +1454,7 @@ unsigned int hfp_hf_sco_start(struct hfp_device *dev, void *cb, void *user_data)
 		if (!io) {
 			error("%s", err->message);
 			g_error_free(err);
+			dev->pending_connect = NULL;
 			g_free(connect_data);
 			return 0;
 		}
@@ -1413,6 +1464,36 @@ unsigned int hfp_hf_sco_start(struct hfp_device *dev, void *cb, void *user_data)
 
 done:
 	return (++dev->resume_id);
+}
+
+bool hfp_hf_sco_cancel(struct hfp_device *dev, unsigned int id,
+						const void *resume_token)
+{
+	if (!dev->pending_connect || dev->resume_id != id)
+		return false;
+
+	/*
+	 * dev->resume_id is a device-wide counter shared by every codec's
+	 * transport, while id may also be an unrelated g_idle_add() source
+	 * id from a sibling transport's pending suspend. Require the caller
+	 * to also present the same resume_token that was passed to
+	 * hfp_hf_sco_start(), so a numeric collision between the two id
+	 * spaces can never cause this resume to be mistaken for that
+	 * suspend (or vice versa).
+	 */
+	if (dev->pending_connect->resume_token != resume_token)
+		return false;
+
+	/*
+	 * The underlying SCO connect/codec negotiation cannot be aborted
+	 * cleanly, so just detach the callback: the operation still runs
+	 * to completion, but will no longer touch the (about to be freed)
+	 * owner once hfp_hf_sco_start() handed out this id.
+	 */
+	dev->pending_connect->cb = NULL;
+	dev->pending_connect->cb_user_data = NULL;
+
+	return true;
 }
 
 unsigned int hfp_hf_sco_stop(struct hfp_device *dev)
