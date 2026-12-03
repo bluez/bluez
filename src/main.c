@@ -185,6 +185,11 @@ static const char *avrcp_options[] = {
 	NULL
 };
 
+static const char * const input_options[] = {
+	"LongReportMap",
+	NULL
+};
+
 static const char *advmon_options[] = {
 	"RSSISamplingPeriod",
 	NULL
@@ -210,6 +215,7 @@ static const struct group_table {
 	{ "CSIS",	csip_options },
 	{ "AVDTP",	avdtp_options },
 	{ "AVRCP",	avrcp_options },
+	{ "Input",	input_options },
 	{ "ChannelSounding",	bcs_options },
 	{ "AdvMon",	advmon_options },
 	{ "HDT",	hdt_options },
@@ -1400,6 +1406,18 @@ static void parse_avrcp(GKeyFile *config)
 		&btd_opts.avrcp.volume_category);
 }
 
+static void parse_input(GKeyFile *config)
+{
+	/* Cap the Report Map to 512 octets by default when testing, e.g.
+	 * for qualification.
+	 */
+	btd_opts.input.long_report_map = !btd_opts.testing;
+
+	if (config)
+		parse_config_bool(config, "Input", "LongReportMap",
+					&btd_opts.input.long_report_map);
+}
+
 static void parse_advmon(GKeyFile *config)
 {
 	parse_config_u8(config, "AdvMon", "RSSISamplingPeriod",
@@ -1442,8 +1460,11 @@ static void parse_hdt(GKeyFile *config)
 
 static void parse_config(GKeyFile *config)
 {
-	if (!config)
+	if (!config) {
+		/* Apply the defaults depending on Testing, set with -T */
+		parse_input(NULL);
 		return;
+	}
 
 	check_config(config);
 
@@ -1457,6 +1478,7 @@ static void parse_config(GKeyFile *config)
 	parse_csis(config);
 	parse_avdtp(config);
 	parse_avrcp(config);
+	parse_input(config);
 	parse_le_cs_config(config);
 	parse_advmon(config);
 	parse_hdt(config);
@@ -1513,6 +1535,8 @@ static void init_defaults(void)
 
 	btd_opts.avrcp.volume_without_target = false;
 	btd_opts.avrcp.volume_category = true;
+
+	btd_opts.input.long_report_map = true;
 
 	btd_opts.advmon.rssi_sampling_period = 0xFF;
 	btd_opts.csis.encrypt = true;
