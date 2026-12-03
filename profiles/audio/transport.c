@@ -2898,7 +2898,8 @@ static guint transport_hfp_resume(struct media_transport *transport,
 {
 	struct hfp_device *hfp_dev = transport->data;
 
-	return hfp_hf_sco_start(hfp_dev, hfp_transport_resume_cb, owner);
+	return hfp_hf_sco_start(hfp_dev, hfp_transport_resume_cb, owner,
+								transport);
 }
 
 static gboolean hfp_transport_suspend_cb(void *user_data)
@@ -2948,12 +2949,31 @@ static guint transport_hfp_suspend(struct media_transport *transport,
 
 static void transport_hfp_cancel(struct media_transport *transport, guint id)
 {
-	/* id is the g_idle_add() source id returned by transport_hfp_suspend()
-	 * for its still-pending hfp_transport_suspend_cb() callback. Cancel it
-	 * so it can never fire with a dangling owner pointer if owner is torn
-	 * down through another path first.
+	struct hfp_device *hfp_dev = transport->data;
+
+	/*
+	 * id can be either a dev->resume_id handed out by hfp_hf_sco_start()
+	 * for a still-pending resume, or the g_idle_add() source id returned
+	 * by transport_hfp_suspend() for its still-pending
+	 * hfp_transport_suspend_cb() callback. Since dev->resume_id is
+	 * shared by every codec transport of this device, it can collide
+	 * numerically with an unrelated sibling transport's suspend id;
+	 * hfp_hf_sco_cancel() also checks that the resume_token matches
+	 * this transport (the token hfp_hf_sco_start() was given when the
+	 * pending resume was started) before treating it as a match. transport
+	 * is always the transport whose owner is being cancelled (passed
+	 * down fresh from media_owner_remove()'s owner->transport), unlike
+	 * transport->owner, which may already have been cleared by the time
+	 * this runs (e.g. via media_transport_remove_owner()). Try the
+	 * resume case first; hfp_hf_sco_cancel() only detaches the callback
+	 * (the id space isn't a GLib source id, and the in-flight SCO
+	 * connect/codec negotiation cannot be aborted), so the owner can be
+	 * freed safely afterwards. Otherwise fall back to cancelling the
+	 * suspend idle source, so it never fires with a dangling owner
+	 * pointer if owner is torn down through another path first.
 	 */
-	g_source_remove(id);
+	if (!hfp_hf_sco_cancel(hfp_dev, id, transport))
+		g_source_remove(id);
 }
 #endif /* HAVE_HFP */
 
