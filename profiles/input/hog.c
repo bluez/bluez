@@ -29,6 +29,7 @@
 #include "bluetooth/uuid.h"
 
 #include "src/log.h"
+#include "src/btd.h"
 #include "src/adapter.h"
 #include "src/device.h"
 #include "src/profile.h"
@@ -81,8 +82,11 @@ static void hog_device_accept(struct hog_device *dev, struct gatt_db *db)
 							product, version);
 
 	dev->hog = bt_hog_new_default(name, vendor, product, version, type, db);
-	if (dev->hog)
-		bt_hog_set_debug(dev->hog, hog_debug, NULL, NULL);
+	if (!dev->hog)
+		return;
+
+	bt_hog_set_debug(dev->hog, hog_debug, NULL, NULL);
+	bt_hog_set_long_report_map(dev->hog, btd_opts.input.long_report_map);
 }
 
 static struct hog_device *hog_device_new(struct btd_device *device)
