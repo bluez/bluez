@@ -71,6 +71,13 @@ struct context {
 
 #define data(args...) ((const unsigned char[]) { args })
 
+#define array_pdu(array)					\
+	{							\
+		.valid = true,					\
+		.data = util_memdup(array, sizeof(array)),	\
+		.size = sizeof(array),				\
+	}
+
 #define raw_pdu(args...)					\
 	{							\
 		.valid = true,					\
@@ -373,6 +380,7 @@ struct test_step {
 	uint16_t length;
 	uint8_t features;
 	bool init_fail;
+	uint16_t max_len;
 };
 
 static void destroy_context(struct context *context)
@@ -2496,6 +2504,66 @@ static const struct test_step test_long_read_8 = {
 	.expected_att_ecode = 0x0c
 };
 
+/* A value longer than BT_ATT_MAX_VALUE_LEN, as exposed by some
+ * non-compliant devices, read with a Read Response and a Read Blob
+ * Response.
+ */
+static const uint8_t long_data_600[600] = { [0 ... 599] = 0xff };
+static const uint8_t long_read_rsp_600[512] = {
+	BT_ATT_OP_READ_RSP, [1 ... 511] = 0xff
+};
+static const uint8_t long_read_blob_rsp_600[90] = {
+	BT_ATT_OP_READ_BLOB_RSP, [1 ... 89] = 0xff
+};
+
+static void test_long_read_max_len(struct context *context)
+{
+	const struct test_step *step = context->data->step;
+
+	g_assert(bt_gatt_client_read_long_value_max_len(context->client,
+						step->handle, 0, step->max_len,
+						multiple_read_cb, context,
+						NULL));
+}
+
+static const struct test_step test_long_read_max_len_1 = {
+	.handle = 0x0003,
+	.func = test_long_read_max_len,
+	.max_len = 4096,
+	.value = long_data_600,
+	.length = sizeof(long_data_600)
+};
+
+static const struct test_step test_long_read_max_len_2 = {
+	.handle = 0x0003,
+	.func = test_long_read_max_len,
+	.max_len = 550,
+	.value = long_data_600,
+	.length = 550
+};
+
+static void test_long_read_offset(struct context *context)
+{
+	const struct test_step *step = context->data->step;
+
+	/* A read starting beyond the maximum length is refused without
+	 * sending any request.
+	 */
+	g_assert(!bt_gatt_client_read_long_value(context->client,
+					step->handle, BT_ATT_MAX_VALUE_LEN + 1,
+					multiple_read_cb, context, NULL));
+	g_assert(!bt_gatt_client_read_long_value_max_len(context->client,
+					step->handle, 101, 100,
+					multiple_read_cb, context, NULL));
+
+	context_quit(context);
+}
+
+static const struct test_step test_long_read_offset_1 = {
+	.handle = 0x0003,
+	.func = test_long_read_offset,
+};
+
 /* Descriptor test data's */
 
 static const struct test_step test_long_read_9 = {
@@ -3702,6 +3770,34 @@ int main(int argc, char *argv[])
 			raw_pdu(0x01, 0x0a, 0x03, 0x00, 0x05),
 			raw_pdu(0x0a, 0x03, 0x00),
 			raw_pdu(0x0b, 0x01, 0x02, 0x03));
+
+	define_test_client("/robustness/read-long-512", test_client,
+			service_db_1, &test_long_read_2,
+			SERVICE_DATA_1_PDUS,
+			raw_pdu(0x0a, 0x03, 0x00),
+			array_pdu(long_read_rsp_600),
+			raw_pdu(0x0c, 0x03, 0x00, 0xff, 0x01),
+			array_pdu(long_read_blob_rsp_600));
+
+	define_test_client("/robustness/read-long-max-len", test_client,
+			service_db_1, &test_long_read_max_len_1,
+			SERVICE_DATA_1_PDUS,
+			raw_pdu(0x0a, 0x03, 0x00),
+			array_pdu(long_read_rsp_600),
+			raw_pdu(0x0c, 0x03, 0x00, 0xff, 0x01),
+			array_pdu(long_read_blob_rsp_600));
+
+	define_test_client("/robustness/read-long-max-len/truncated",
+			test_client, service_db_1, &test_long_read_max_len_2,
+			SERVICE_DATA_1_PDUS,
+			raw_pdu(0x0a, 0x03, 0x00),
+			array_pdu(long_read_rsp_600),
+			raw_pdu(0x0c, 0x03, 0x00, 0xff, 0x01),
+			array_pdu(long_read_blob_rsp_600));
+
+	define_test_client("/robustness/read-long-offset", test_client,
+			service_db_1, &test_long_read_offset_1,
+			SERVICE_DATA_1_PDUS);
 
 	define_test_client("/TP/GAR/CL/BI-17-C", test_client, service_db_1,
 			&test_long_read_8,
