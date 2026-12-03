@@ -170,6 +170,8 @@ struct btconn {
 	struct iso_hook *iso_hook;
 	struct btconn *next;
 	void *smp_data;
+	void *smp_held;
+	uint16_t smp_held_len;
 	uint16_t recv_len;
 	uint16_t data_len;
 	void *recv_data;
@@ -276,6 +278,7 @@ struct bthost {
 	bool reject_user_confirm;
 	bool hold_auth_request;
 	bool auth_request_held;
+	bool hold_smp;
 	bool auth_request_pin;
 	bool l2cap_rsp_pending;
 	uint8_t auth_request_bdaddr[6];
@@ -329,6 +332,8 @@ static void btconn_free(struct btconn *conn)
 {
 	if (conn->smp_data)
 		smp_conn_del(conn->smp_data);
+
+	free(conn->smp_held);
 
 	while (conn->l2conns) {
 		struct l2conn *l2conn = conn->l2conns;
@@ -3339,6 +3344,14 @@ static void process_l2cap(struct bthost *bthost, struct btconn *conn,
 		l2cap_le_sig(bthost, conn, data.iov_base, data.iov_len);
 		break;
 	case 0x0006:
+		/* Hold the first SMP PDU until bthost_release_smp() */
+		if (bthost->hold_smp && !conn->smp_held) {
+			conn->smp_held = util_memdup(data.iov_base,
+							data.iov_len);
+			conn->smp_held_len = data.iov_len;
+			break;
+		}
+
 		smp_data(conn->smp_data, data.iov_base, data.iov_len);
 		break;
 	case 0x0007:
@@ -4344,6 +4357,50 @@ void bthost_release_auth_request(struct bthost *bthost)
 		memcpy(ev.bdaddr, bthost->auth_request_bdaddr, 6);
 		evt_io_cap_request(bthost, &ev, sizeof(ev));
 	}
+}
+
+void bthost_send_le_credits(struct bthost *bthost, uint16_t handle,
+						uint16_t cid, uint16_t credits)
+{
+	struct bt_l2cap_pdu_le_flowctl_creds creds;
+	struct btconn *conn;
+	struct l2conn *l2conn;
+
+	conn = bthost_find_conn(bthost, handle);
+	if (!conn)
+		return;
+
+	l2conn = btconn_find_l2cap_conn_by_dcid(conn, cid);
+	if (!l2conn)
+		return;
+
+	creds.cid = cpu_to_le16(l2conn->scid);
+	creds.credits = cpu_to_le16(credits);
+	l2cap_sig_send(bthost, conn, BT_L2CAP_PDU_LE_FLOWCTL_CREDS, 0,
+							&creds, sizeof(creds));
+}
+
+void bthost_hold_smp(struct bthost *bthost, bool hold)
+{
+	bthost->hold_smp = hold;
+}
+
+void bthost_release_smp(struct bthost *bthost, uint16_t handle)
+{
+	struct btconn *conn;
+	void *pdu;
+
+	bthost->hold_smp = false;
+
+	conn = bthost_find_conn(bthost, handle);
+	if (!conn || !conn->smp_held)
+		return;
+
+	pdu = conn->smp_held;
+	conn->smp_held = NULL;
+
+	smp_data(conn->smp_data, pdu, conn->smp_held_len);
+	free(pdu);
 }
 
 void bthost_set_l2cap_rsp_pending(struct bthost *bthost, bool enable)

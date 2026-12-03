@@ -208,6 +208,10 @@ void bthost_set_auth_req(struct bthost *bthost, uint8_t auth_req);
 uint8_t bthost_get_auth_req(struct bthost *bthost);
 void bthost_hold_auth_request(struct bthost *bthost, bool hold);
 void bthost_release_auth_request(struct bthost *bthost);
+void bthost_hold_smp(struct bthost *bthost, bool hold);
+void bthost_release_smp(struct bthost *bthost, uint16_t handle);
+void bthost_send_le_credits(struct bthost *bthost, uint16_t handle,
+						uint16_t cid, uint16_t credits);
 void bthost_set_l2cap_rsp_pending(struct bthost *bthost, bool enable);
 void bthost_set_conn_encrypt(struct bthost *bthost, uint16_t handle,
 							uint8_t encr_mode);
