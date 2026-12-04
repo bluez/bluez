@@ -1761,7 +1761,7 @@ void device_set_wake_allowed(struct btd_device *device, bool wake_allowed,
 					set_wake_allowed_complete, device);
 }
 
-static void set_past_complete(uint8_t status, uint16_t length,
+static void set_flags_complete(uint8_t status, uint16_t length,
 					 const void *param, void *user_data)
 {
 	const struct mgmt_rp_set_device_flags *rp = param;
@@ -1805,10 +1805,40 @@ void device_set_past_support(struct btd_device *device, bool value)
 		flags &= ~DEVICE_FLAG_PAST;
 
 	err = adapter_set_device_flags(device->adapter, device, flags,
-					set_past_complete, device);
+					set_flags_complete, device);
 
 	if (err)
 		error("Failed to set past support: %s", strerror(-err));
+}
+
+/* Set Address Resolution on a device with privacy, as
+ * adapter_set_device_flags() does when another flag is set: a device that
+ * is never added to the connect list would otherwise not get it, and the
+ * kernel then keeps its IRK out of the resolving list.
+ */
+void device_set_addr_resolution(struct btd_device *device)
+{
+	uint32_t flags;
+	int err;
+
+	if (!device || device->bdaddr_type == BDADDR_BREDR)
+		return;
+
+	if (!btd_adapter_has_settings(device->adapter,
+					MGMT_SETTING_LL_PRIVACY) ||
+			!btd_opts.defaults.le.addr_resolution ||
+			!device_get_privacy(device))
+		return;
+
+	flags = device->current_flags | device->pending_flags;
+	if (flags & DEVICE_FLAG_ADDRESS_RESOLUTION)
+		return;
+
+	err = adapter_set_device_flags(device->adapter, device,
+					flags | DEVICE_FLAG_ADDRESS_RESOLUTION,
+					set_flags_complete, device);
+	if (err)
+		error("Failed to set address resolution: %s", strerror(-err));
 }
 
 static gboolean
