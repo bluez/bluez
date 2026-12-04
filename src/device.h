@@ -183,6 +183,7 @@ void device_set_wake_allowed(struct btd_device *device, bool wake_allowed,
 			     guint32 id);
 
 void device_set_past_support(struct btd_device *device, bool value);
+void device_set_addr_resolution(struct btd_device *device);
 
 void device_set_refresh_discovery(struct btd_device *dev, bool refresh);
 
