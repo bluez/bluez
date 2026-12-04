@@ -142,7 +142,7 @@ static inline bool mcc_test(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 
 	display_printf("%*cTest Data: 0x ", indent, ' ');
 
-	while (frame->size > 1) {
+	while (frame->size > 0) {
 		if (!l2cap_frame_get_u8(frame, &data))
 			return false;
 		display_printf("%2.2x ", data);
@@ -171,7 +171,7 @@ static inline bool mcc_msc(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 		GET_V24_RTR(msc.v24_sig), GET_V24_IC(msc.v24_sig),
 					GET_V24_DV(msc.v24_sig));
 
-	if (frame->size < 2)
+	if (frame->size < 1)
 		goto done;
 
 	/*
@@ -404,6 +404,9 @@ static bool uih_frame(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 		print_field("%*cCredits: %d", indent, ' ', hdr->credits);
 	}
 
+	if (!frame->size)
+		return true;
+
 	if (obex_channel(frame->index, frame->handle, channel, NULL))
 		obex_packet(frame, channel, frame->size);
 	else
@@ -426,14 +429,17 @@ static const struct rfcomm_data rfcomm_table[] = {
 	{ }
 };
 
-void rfcomm_packet(const struct l2cap_frame *frame)
+/* Decode the RFCOMM frame at the start of frame and return its size */
+static uint16_t rfcomm_frame_packet(const struct l2cap_frame *frame)
 {
 	uint8_t ctype, length, ex_length, indent = 1;
 	const char *frame_str, *frame_color;
-	struct l2cap_frame *l2cap_frame, tmp_frame;
+	struct l2cap_frame *l2cap_frame;
 	struct rfcomm_frame rfcomm_frame;
 	struct rfcomm_lhdr hdr;
 	const struct rfcomm_data *rfcomm_data = NULL;
+	uint32_t max_size, hdr_len;
+	uint16_t consumed;
 	int i;
 
 	l2cap_frame_pull(&rfcomm_frame.l2cap_frame, frame, 0);
@@ -462,13 +468,28 @@ void rfcomm_packet(const struct l2cap_frame *frame)
 	if (!l2cap_frame->size)
 		goto fail;
 
-	l2cap_frame_pull(&tmp_frame, l2cap_frame, l2cap_frame->size-1);
-
-	if (!l2cap_frame_get_u8(&tmp_frame, &hdr.fcs))
-		goto fail;
+	hdr_len = frame->size - l2cap_frame->size;
 
 	/* Decoding frame type */
 	ctype = RFCOMM_GET_TYPE(hdr.control);
+
+	/* Credit octet */
+	if (ctype == 0xef && GET_PF(hdr.control))
+		max_size = (uint32_t) hdr.length + 1;
+	else
+		max_size = hdr.length;
+
+	/* An L2CAP SDU may carry several RFCOMM frames */
+	if (hdr_len + max_size + 1 <= frame->size) {
+		hdr.fcs = ((const uint8_t *) l2cap_frame->data)[max_size];
+		l2cap_frame->size = max_size;
+		consumed = hdr_len + max_size + 1;
+	} else {
+		hdr.fcs = ((const uint8_t *) l2cap_frame->data)
+						[l2cap_frame->size - 1];
+		l2cap_frame->size -= 1;
+		consumed = frame->size;
+	}
 
 	for (i = 0; rfcomm_table[i].str; i++) {
 		if (rfcomm_table[i].frame == ctype) {
@@ -489,8 +510,8 @@ void rfcomm_packet(const struct l2cap_frame *frame)
 	}
 
 	if (!rfcomm_data) {
-		packet_hexdump(frame->data, frame->size);
-		return;
+		packet_hexdump(frame->data, consumed);
+		return consumed;
 	}
 
 	print_indent(6, frame_color, "RFCOMM: ", frame_str, COLOR_OFF,
@@ -502,16 +523,32 @@ void rfcomm_packet(const struct l2cap_frame *frame)
 	/* UIH frame */
 	if (ctype == 0xef) {
 		if (!uih_frame(&rfcomm_frame, indent))
-			goto fail;
+			goto fail_frame;
 	} else if (ctype == 0x43 || ctype == 0x0f) {
 		obex_remove_channel(frame->index, frame->handle,
 					RFCOMM_GET_CHANNEL(hdr.address));
 	}
 
-	return;
+	return consumed;
+
+fail_frame:
+	print_text(COLOR_ERROR, "Frame too short");
+	packet_hexdump(frame->data, consumed);
+	return consumed;
 
 fail:
 	print_text(COLOR_ERROR, "Frame too short");
 	packet_hexdump(frame->data, frame->size);
-	return;
+	return frame->size;
+}
+
+void rfcomm_packet(const struct l2cap_frame *frame)
+{
+	struct l2cap_frame rfcomm;
+
+	l2cap_frame_pull(&rfcomm, frame, 0);
+
+	while (rfcomm.size)
+		l2cap_frame_pull(&rfcomm, &rfcomm,
+					rfcomm_frame_packet(&rfcomm));
 }
