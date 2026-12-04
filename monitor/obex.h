@@ -105,15 +105,19 @@ void obex_packet(const struct l2cap_frame *frame, uint16_t channel,
 							uint16_t frag_len);
 
 void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
-							const char *profile);
+				bool local_is_server, const char *profile);
 bool obex_channel(uint16_t index, uint16_t handle, uint8_t channel,
-							const char **profile);
+				int local_is_server, const char **profile);
 void obex_remove_channel(uint16_t index, uint16_t handle, uint8_t channel);
 void obex_remove_session(uint16_t index, uint16_t handle, uint16_t channel);
+void obex_remove_all_sessions(uint16_t index, uint16_t handle);
+void obex_remove_rfcomm_sessions(uint16_t index, uint16_t handle);
 void obex_disconnect_handle(uint16_t index, uint16_t handle);
 
-void obex_add_psm(uint16_t index, uint16_t handle, uint16_t psm);
-bool obex_psm(uint16_t index, uint16_t handle, uint16_t psm);
+void obex_add_psm(uint16_t index, uint16_t handle, uint16_t psm,
+						bool local_is_server);
+bool obex_psm(uint16_t index, uint16_t handle, uint16_t psm,
+						int local_is_server);
 
 void obex_sdp_scan(const struct l2cap_frame *frame, const uint8_t *data,
 						uint32_t size, bool nested);
