@@ -246,6 +246,58 @@ High-speed (AMP) channel policy, possible values:
     **BT_CHANNEL_POLICY_BREDR_PREFERRED**, 1, BR/EDR Preferred
     **BT_CHANNEL_POLICY_BREDR_PREFERRED**, 2, AMP Preferred
 
+BT_LE_CONN_EVENT_LEN
+~~~~~~~~~~~~~~~~~~~~
+
+Request local LE connection event length hints using::
+
+    struct bt_le_conn_event_len {
+        uint16_t min;
+        uint16_t max;
+    };
+
+Both fields use 0.625 ms units; zero means no preference. The minimum must
+not exceed the maximum. These are advisory controller scheduling hints,
+not reserved airtime or measured event lengths.
+
+The socket must be connected to an LE link. Setting the option requires
+the local Central role. A successful setsockopt queues an asynchronous
+LE Connection Update preserving the live interval, latency and supervision
+timeout. It does not confirm controller acceptance. Getsockopt returns
+the latest local request, including requests awaiting controller completion.
+
+The request belongs to the underlying connection, shared by its sockets.
+The latest request replaces earlier values. Closing the socket does not
+reset the request; disconnecting the link does. Applications sharing a
+connection must coordinate requests and restoration. Subsequent local
+connection parameter updates preserve these hints.
+
+Older kernels return ENOPROTOOPT. An unconnected socket returns ENOTCONN;
+a BR/EDR link or a setter in the Peripheral role returns EOPNOTSUPP.
+A setter with a size other than sizeof(struct bt_le_conn_event_len), or
+with min greater than max, returns EINVAL.
+
+An eight-byte getsockopt buffer may use::
+
+    struct bt_le_conn_event_len_state {
+        struct bt_le_conn_event_len request;
+        int32_t status;
+    };
+
+The first four bytes retain the requested min/max values. The optional signed,
+native-endian status is -EINPROGRESS while CE work is queued or executing,
+zero after the latest queued CE command completes successfully, or a negative
+errno after failure. An older completion does not clear a newer pending request.
+Zero on a connection with no CE request means no work is pending, not that a
+nonzero airtime hint was applied. Applications must also check the requested
+values. Successful completion confirms the HCI command, not reserved airtime.
+The setter remains exactly four bytes. Older kernels return only that four-byte
+prefix; callers must inspect the returned length before reading status.
+Some experimental CE v1 kernels leave the supplied length unchanged after
+copying four bytes. Initialize status to INT32_MIN before the call; an unchanged
+sentinel means completion reporting is unavailable. Kernel status values are
+zero or a negated errno, so they cannot equal this sentinel.
+
 BT_PHY (since Linux 5.10)
 -------------------------
 

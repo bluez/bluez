@@ -376,6 +376,17 @@ enum {
 
 #define BT_SCM_PKT_SEQNUM	0x05
 
+#define BT_LE_CONN_EVENT_LEN 23
+struct bt_le_conn_event_len {
+	uint16_t min;
+	uint16_t max;
+};
+
+struct bt_le_conn_event_len_state {
+	struct bt_le_conn_event_len request;
+	int32_t status;
+};
+
 /* Byte order conversions */
 #if __BYTE_ORDER == __LITTLE_ENDIAN
 #define htobs(d)  (d)

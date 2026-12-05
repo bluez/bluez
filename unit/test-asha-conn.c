@@ -10,12 +10,14 @@
 #define bt_att_get_fd test_att_fd
 #define bt_asha_set_connection_interval test_set_interval
 #define bt_asha_start test_start
+#define bt_asha_stop test_stop
 #define bt_io_get test_io_get
 #include "profiles/audio/asha.c"
 #undef bt_gatt_client_get_att
 #undef bt_att_get_fd
 #undef bt_asha_set_connection_interval
 #undef bt_asha_start
+#undef bt_asha_stop
 #undef bt_io_get
 #include "bluetooth/hci.h"
 #include "src/shared/tester.h"
@@ -38,19 +40,25 @@ const char *device_get_path(const struct btd_device *device)
 
 const bdaddr_t *device_get_address(struct btd_device *device)
 {
-	assert(false);
+	static const bdaddr_t address;
+
+	return &address;
 }
 
 const bdaddr_t *btd_adapter_get_address(struct btd_adapter *adapter)
 {
-	assert(false);
+	static const bdaddr_t address;
+
+	return &address;
 }
 
 void btd_device_set_conn_param(struct btd_device *device,
 				uint16_t min_interval, uint16_t max_interval,
 					uint16_t latency, uint16_t timeout)
 {
-	assert(false);
+	assert(min_interval == 16 && max_interval == 16);
+	assert(latency == 10);
+	assert(timeout == 100);
 }
 
 struct gatt_db *btd_device_get_gatt_db(struct btd_device *device)
@@ -132,25 +140,53 @@ const char *media_transport_get_path(struct media_transport *transport)
 	assert(false);
 }
 
+static BtIOConnect pending_connect;
+static GDestroyNotify pending_destroy;
+static void *pending_data;
+static GIOChannel *pending_io;
+static int connect_peer;
+static bool connect_error;
+
 GIOChannel *bt_io_connect(BtIOConnect connect, gpointer user_data,
 				GDestroyNotify destroy, GError **gerr,
 							BtIOOption opt1, ...)
 {
-	assert(false);
+	int fds[2];
+
+	if (connect_error) {
+		g_set_error_literal(gerr, g_quark_from_static_string("test"),
+							EIO, "connect failed");
+		return NULL;
+	}
+
+	assert(!pending_io);
+	assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+	pending_io = g_io_channel_unix_new(fds[0]);
+	g_io_channel_set_close_on_unref(pending_io, TRUE);
+	pending_connect = connect;
+	pending_data = user_data;
+	pending_destroy = destroy;
+	connect_peer = fds[1];
+	return g_io_channel_ref(pending_io);
 }
 
 static int peer_fd[2];
 static int observer_fd[2];
 static int pending_peer;
 static unsigned int writes;
+static unsigned int starts;
+static bool start_error;
+static bool interval_error;
+static bt_asha_cb_t start_callback;
+static void *start_data;
 static uint16_t last_interval;
 static struct bt_asha *last_asha;
 static bool socket_ready = true;
 static bool fail_socket;
 static int att_fd = 100;
+static uint16_t att_handle = 16;
 static unsigned int handle_reads;
 static socklen_t conninfo_length = sizeof(struct l2cap_conninfo);
-static uint16_t att_handle = 16;
 
 int __wrap_socket(int domain, int type, int protocol)
 {
@@ -183,9 +219,27 @@ int __wrap_bind(int fd, const struct sockaddr *addr, socklen_t length)
 	return 0;
 }
 
+static struct bt_le_conn_event_len ce_value;
+static bool ce_supported, ce_set_fail, ce_get_fail, ce_short;
+static unsigned int ce_sets;
+static int ce_set_error = ENOPROTOOPT;
+static bool ce_extended, ce_legacy_len;
+static int32_t ce_status;
+
 int __wrap_setsockopt(int fd, int level, int opt, const void *value,
 							socklen_t length)
 {
+	if (level == SOL_BLUETOOTH && opt == BT_LE_CONN_EVENT_LEN) {
+		assert(length == sizeof(ce_value));
+		ce_sets++;
+		if (!ce_supported || ce_set_fail) {
+			errno = ce_set_error;
+			return -1;
+		}
+		memcpy(&ce_value, value, length);
+		return 0;
+	}
+
 	if (level == SOL_HCI)
 		return 0;
 
@@ -196,6 +250,30 @@ int __wrap_getsockopt(int fd, int level, int opt, void *value,
 							socklen_t *length)
 {
 	struct l2cap_conninfo *info = value;
+
+	if (level == SOL_BLUETOOTH && opt == BT_LE_CONN_EVENT_LEN) {
+		if (!ce_supported || ce_get_fail) {
+			errno = ENOPROTOOPT;
+			return -1;
+		}
+		if (*length == sizeof(struct bt_le_conn_event_len_state) &&
+							ce_extended) {
+			struct bt_le_conn_event_len_state state = {
+				.request = ce_value, .status = ce_status,
+			};
+			memcpy(value, &state, sizeof(state));
+			*length = ce_short ? 1 : sizeof(state);
+		} else {
+			assert(*length >= sizeof(ce_value));
+			memcpy(value, &ce_value, sizeof(ce_value));
+			if (ce_legacy_len)
+				assert(((struct bt_le_conn_event_len_state *)
+						value)->status == INT32_MIN);
+			*length = ce_short ? 1 : ce_legacy_len ?
+						*length : sizeof(ce_value);
+		}
+		return 0;
+	}
 
 	assert(level == SOL_L2CAP && opt == L2CAP_CONNINFO);
 	handle_reads++;
@@ -243,14 +321,26 @@ bool test_set_interval(struct bt_asha *asha,
 	writes++;
 	last_asha = asha;
 	last_interval = interval;
-	return true;
+	return !interval_error;
 }
 
 unsigned int test_start(struct bt_asha *asha, bt_asha_cb_t cb,
 							void *user_data)
 {
-	assert(writes == 1 && last_asha == asha && last_interval == 24);
+	starts++;
+
+	if (start_error)
+		return -1;
+
 	asha->state = ASHA_STARTING;
+	start_callback = cb;
+	start_data = user_data;
+	return 0;
+}
+
+unsigned int test_stop(struct bt_asha *asha)
+{
+	bt_asha_state_reset(asha);
 	return 0;
 }
 
@@ -272,11 +362,335 @@ static void event(unsigned int adapter, uint8_t subevent, const void *value,
 		;
 }
 
+struct gate_result {
+	struct bt_asha_device *device;
+	unsigned int calls;
+	int error;
+	bool remove;
+};
+
+static void gate_callback(int status, void *user_data)
+{
+	struct gate_result *result = user_data;
+
+	assert(!result->device->start_wait);
+
+	if (status) {
+		assert(!result->device->io);
+		assert(bt_asha_device_get_state(result->device) ==
+							ASHA_STOPPED);
+	} else {
+		assert(result->device->io);
+		assert(bt_asha_device_get_state(result->device) ==
+							ASHA_STARTED);
+	}
+	result->calls++;
+	result->error = status;
+
+	if (result->remove) {
+		queue_remove(asha_streams, result->device);
+		bt_asha_device_state_reset(result->device);
+		g_free(result->device);
+		result->device = NULL;
+	}
+}
+
+static void finish_connect(bool failed)
+{
+	GError *err = NULL;
+
+	if (failed)
+		g_set_error_literal(&err, g_quark_from_static_string("test"),
+							EIO, "connect failed");
+
+	pending_connect(pending_io, err, pending_data);
+	pending_destroy(pending_data);
+	g_io_channel_unref(pending_io);
+	pending_io = NULL;
+	g_clear_error(&err);
+	close(connect_peer);
+}
+
+static void test_event_len(const void *user_data)
+{
+	struct bt_asha_device dev = {};
+	int fds[2];
+	unsigned int before;
+
+	assert(!pipe(fds));
+	dev.io = g_io_channel_unix_new(fds[0]);
+
+	/* An older kernel must not prevent playback or attempt a restore. */
+	ce_supported = false;
+	ce_sets = 0;
+	asha_request_event_len(&dev);
+	asha_release_event_len(&dev);
+	assert(!dev.ce_changed && !ce_sets);
+
+	ce_supported = true;
+	ce_value = (struct bt_le_conn_event_len) { 0, 0 };
+	asha_request_event_len(&dev);
+	assert(dev.ce_changed && ce_value.min == 12 && ce_value.max == 12);
+	asha_release_event_len(&dev);
+	assert(!dev.ce_changed && !ce_value.min && !ce_value.max);
+	before = ce_sets;
+	asha_release_event_len(&dev);
+	assert(ce_sets == before);
+
+	/* Preserve both stronger and asymmetric requests. */
+	ce_value = (struct bt_le_conn_event_len) { 16, 20 };
+	asha_request_event_len(&dev);
+	assert(!dev.ce_changed && ce_sets == before);
+	ce_value = (struct bt_le_conn_event_len) { 8, 20 };
+	asha_request_event_len(&dev);
+	assert(dev.ce_changed && ce_value.min == 12 && ce_value.max == 20);
+	asha_release_event_len(&dev);
+	assert(ce_value.min == 8 && ce_value.max == 20);
+
+	/* A later writer owns the current connection preference. */
+	ce_value = (struct bt_le_conn_event_len) { 0, 0 };
+	asha_request_event_len(&dev);
+	ce_value.min = ce_value.max = 24;
+	before = ce_sets;
+	asha_release_event_len(&dev);
+	assert(!dev.ce_changed && ce_sets == before && ce_value.min == 24);
+
+	ce_value = (struct bt_le_conn_event_len) { 0, 0 };
+	ce_set_fail = true;
+	asha_request_event_len(&dev);
+	assert(!dev.ce_changed && !ce_value.min);
+	ce_set_fail = false;
+	ce_short = true;
+	before = ce_sets;
+	asha_request_event_len(&dev);
+	assert(!dev.ce_changed && ce_sets == before);
+	ce_short = false;
+
+	asha_request_event_len(&dev);
+	assert(dev.ce_changed);
+	ce_get_fail = true;
+	before = ce_sets;
+	asha_release_event_len(&dev);
+	assert(!dev.ce_changed && ce_sets == before);
+	ce_get_fail = false;
+
+	/* Resume/reconnect must snapshot this connection's preference again. */
+	ce_value = (struct bt_le_conn_event_len) { 4, 8 };
+	asha_request_event_len(&dev);
+	assert(dev.ce_previous.min == 4 && dev.ce_previous.max == 8);
+	asha_release_event_len(&dev);
+	assert(ce_value.min == 4 && ce_value.max == 8);
+	ce_supported = false;
+	g_io_channel_unref(dev.io);
+	close(fds[0]);
+	close(fds[1]);
+	tester_test_passed();
+}
+
+static void test_completion_gate(const void *user_data)
+{
+	for (unsigned int scenario = 0; scenario < 10; scenario++) {
+		struct bt_asha asha = { .client = (void *) 1 };
+		struct bt_asha_device dev = {
+			.asha = &asha, .device = (void *) 1,
+		};
+		struct gate_result result = { .device = &dev };
+		struct bt_hci_evt_le_conn_complete complete = {
+			.handle = cpu_to_le16(16), .interval = cpu_to_le16(16),
+		};
+		struct bt_hci_evt_le_conn_update_complete update = {
+			.handle = cpu_to_le16(16), .interval = cpu_to_le16(16),
+		};
+		unsigned int retry;
+		GSource *timer;
+		int fds[2];
+
+		starts = writes = 0;
+		start_error = interval_error = false;
+		ce_supported = ce_extended = true;
+		ce_status = -EINPROGRESS;
+		ce_value = (struct bt_le_conn_event_len) { 12, 12 };
+		assert(!pipe(fds));
+		assert(!asha_adapter_probe(NULL, (void *) 1));
+		asha_streams = queue_new();
+		queue_push_tail(asha_streams, &dev);
+		event(0, BT_HCI_EVT_LE_CONN_COMPLETE, &complete,
+							sizeof(complete));
+		writes = 0;
+		dev.io = g_io_channel_unix_new(fds[0]);
+		g_io_channel_set_close_on_unref(dev.io, TRUE);
+		asha_start_wait_begin(&dev, gate_callback, &result);
+		dev.start_wait->connected = true;
+		asha_start_wait_try(&dev);
+		assert(!starts && !writes && dev.start_wait->retry_id);
+		retry = dev.start_wait->retry_id;
+
+		/* Cached intervals and older updates cannot release START. */
+		event(0, BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE, &update,
+							sizeof(update));
+		assert(!starts && writes == 1);
+		assert(dev.start_wait->retry_id == retry);
+		writes = 0;
+
+		switch (scenario) {
+		case 0:
+			ce_status = 0;
+			timer = g_main_context_find_source_by_id(NULL, retry);
+			g_source_set_ready_time(timer, 0);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(starts == 1 && writes == 1);
+			assert(!dev.start_wait->retry_id);
+			/* Notify while awaiting AudioStatus too. */
+			event(0, BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE, &update,
+								sizeof(update));
+			assert(starts == 1 && writes == 2);
+			asha.state = ASHA_STARTED;
+			start_callback(0, start_data);
+			assert(result.calls == 1 && !result.error);
+			assert(!dev.start_wait);
+			break;
+		case 1:
+			ce_status = -EIO;
+			asha_start_wait_try(&dev);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(!starts && result.calls == 1);
+			assert(result.error == -EIO);
+			break;
+		case 2:
+			bt_asha_device_state_reset(&dev);
+			assert(!g_main_context_find_source_by_id(NULL, retry));
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(!starts && !result.calls);
+			break;
+		case 3:
+			timer = g_main_context_find_source_by_id(NULL,
+						dev.start_wait->source_id);
+			g_source_set_ready_time(timer, 0);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(!starts && result.calls == 1);
+			assert(result.error == -ETIMEDOUT);
+			assert(!g_main_context_find_source_by_id(NULL, retry));
+			break;
+		case 4:
+			ce_status = 0;
+			ce_value.min = ce_value.max = 0;
+			asha_start_wait_try(&dev);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(!starts && result.calls == 1);
+			assert(result.error == -ECANCELED);
+			break;
+		case 5:
+			ce_legacy_len = true;
+			ce_extended = false;
+			asha_start_wait_try(&dev);
+			assert(starts == 1 && !dev.start_wait->retry_id);
+			break;
+		case 9:
+			ce_extended = false;
+			asha_start_wait_try(&dev);
+			assert(starts == 1 && !dev.start_wait->retry_id);
+			break;
+		case 6:
+			ce_supported = false;
+			asha_start_wait_try(&dev);
+			assert(starts == 1 && !dev.start_wait->retry_id);
+			break;
+		case 7:
+			ce_short = true;
+			asha_start_wait_try(&dev);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(!starts && result.calls == 1);
+			assert(result.error == -EIO);
+			ce_short = false;
+			break;
+		case 8:
+			ce_status = 0;
+			ce_value = (struct bt_le_conn_event_len) { 16, 20 };
+			asha_start_wait_try(&dev);
+			assert(starts == 1 && !dev.start_wait->retry_id);
+			break;
+		}
+		bt_asha_device_state_reset(&dev);
+		queue_destroy(asha_streams, NULL);
+		asha_streams = NULL;
+		asha_adapter_remove(NULL, (void *) 1);
+		close(peer_fd[0]);
+		close(fds[1]);
+		ce_supported = ce_extended = false;
+		ce_legacy_len = false;
+	}
+	starts = writes = 0;
+	tester_test_passed();
+}
+
+static void test_connect_lifetime(const void *user_data)
+{
+	for (unsigned int scenario = 0; scenario < 5; scenario++) {
+		struct bt_asha asha = { .state = ASHA_STOPPED };
+		struct bt_asha_device dev = {
+			.asha = &asha, .device = (void *) 1,
+		};
+		struct gate_result result = { .device = &dev };
+		unsigned int timer;
+
+		ce_supported = scenario >= 3;
+		ce_extended = scenario == 4;
+		ce_value = (struct bt_le_conn_event_len) { 0, 0 };
+		ce_set_fail = scenario >= 3;
+		ce_set_error = EIO;
+		ce_status = 0;
+		starts = 0;
+		assert(!asha_connect_socket(&dev, gate_callback, &result));
+		assert(dev.io && dev.start_wait && dev.connect_data);
+		assert(asha_connect_socket(&dev, gate_callback,
+						&result) == -EBUSY);
+		timer = dev.start_wait->source_id;
+		if (scenario == 0) {
+			bt_asha_device_state_reset(&dev);
+			finish_connect(false);
+			assert(!starts && !result.calls);
+			assert(!dev.io && !dev.start_wait);
+		} else if (scenario == 1) {
+			finish_connect(true);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(result.calls == 1 && result.error == -EIO);
+		} else if (scenario >= 3) {
+			/* Failed requests must not start on old getters or
+			 * lose the setter error on completion-aware kernels.
+			 */
+			finish_connect(false);
+			while (g_main_context_iteration(NULL, FALSE))
+				;
+			assert(!starts && result.calls == 1);
+			assert(result.error == -EIO);
+		} else {
+			/* Keep old-kernel playback. */
+			finish_connect(false);
+			assert(starts == 1 && dev.start_wait->sent);
+			bt_asha_device_state_reset(&dev);
+		}
+		assert(!g_main_context_find_source_by_id(NULL, timer));
+		assert(!dev.connect_data);
+	}
+	ce_set_fail = ce_extended = ce_supported = false;
+	ce_set_error = ENOPROTOOPT;
+	tester_test_passed();
+}
+
 static void test_connection(const void *user_data)
 {
 	struct bt_asha asha = { .acp_handle = 0x79 };
 	struct bt_asha other = { .acp_handle = 0x79 };
-	struct bt_asha_device dev = { .asha = &asha, .device = (void *) 1 };
+	struct bt_asha_device dev = {
+			.asha = &asha, .device = (void *) 1,
+		};
 	struct bt_asha_device dev2 = { .asha = &other, .device = (void *) 2 };
 	struct connect_data conn = { .asha_dev = &dev };
 	GIOChannel *io;
@@ -313,7 +727,10 @@ static void test_connection(const void *user_data)
 	event(0, BT_HCI_EVT_LE_CONN_COMPLETE, &complete, sizeof(complete));
 	assert(writes == 0);
 	asha.client = (void *) 1;
+	dev.io = io;
+	asha_start_wait_begin(&dev, NULL, NULL);
 	connect_cb(io, NULL, &conn);
+	asha_start_wait_cancel(&dev);
 	assert(writes == 1 && last_interval == 24);
 
 	/* Identical handles on different controllers are separate links. */
@@ -395,7 +812,9 @@ static void test_handle_bounds(const void *user_data)
 	const uint16_t handles[] = { 0, ASHA_NUM_HANDLES - 1,
 					ASHA_NUM_HANDLES, UINT16_MAX };
 	struct bt_asha asha = { .client = (void *) 1, .acp_handle = 0x79 };
-	struct bt_asha_device dev = { .asha = &asha, .device = (void *) 1 };
+	struct bt_asha_device dev = {
+			.asha = &asha, .device = (void *) 1,
+		};
 	struct bt_hci_evt_le_conn_complete complete = {
 		.interval = cpu_to_le16(24),
 	};
@@ -460,7 +879,9 @@ static void test_late_connection(const void *user_data)
 {
 	struct bt_asha asha = { .client = (void *) 1, .acp_handle = 0x79,
 							.state = ASHA_STARTED };
-	struct bt_asha_device dev = { .asha = &asha, .device = (void *) 1 };
+	struct bt_asha_device dev = {
+			.asha = &asha, .device = (void *) 1,
+		};
 	struct bt_hci_evt_le_conn_complete complete = {
 		.handle = cpu_to_le16(16), .interval = cpu_to_le16(24),
 	};
@@ -492,7 +913,9 @@ static void test_late_connection(const void *user_data)
 static void test_observer_lifecycle(const void *user_data)
 {
 	struct bt_asha asha = { .acp_handle = 0x79 };
-	struct bt_asha_device dev = { .asha = &asha, .device = (void *) 1 };
+	struct bt_asha_device dev = {
+			.asha = &asha, .device = (void *) 1,
+		};
 	struct bt_hci_evt_le_conn_complete complete = {
 		.handle = cpu_to_le16(16), .interval = cpu_to_le16(24),
 	};
@@ -568,6 +991,11 @@ static void test_observer_lifecycle(const void *user_data)
 int main(int argc, char *argv[])
 {
 	tester_init(&argc, &argv);
+	tester_add("ASHA/CE/lifecycle", NULL, NULL, test_event_len, NULL);
+	tester_add("ASHA/CE/completion", NULL, NULL,
+						test_completion_gate, NULL);
+	tester_add("ASHA/CE/connect-lifetime", NULL, NULL,
+						test_connect_lifetime, NULL);
 	tester_add("ASHA/interval/HCI", NULL, NULL, test_connection, NULL);
 	tester_add("ASHA/interval/handle-bounds", NULL, NULL,
 						test_handle_bounds, NULL);
