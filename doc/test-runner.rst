@@ -17,7 +17,8 @@ OPTIONS
 :-a:--auto: Find tests and run them
 :-b/--dbus: Start D-Bus system daemon
 :-s/--dbus-session: Start D-Bus session daemon
-:-d/--daemon: Start bluetoothd
+:-d/--daemon[=log_path]: Start bluetoothd, optionally save its logs
+    to a host file with QEMU
 :-m/--monitor: Start btmon
 :-l/--emulator[=num]: Start btvirt
 :-A/-audio[=path]: Start audio server
@@ -155,7 +156,7 @@ at the end since rebooting UML starts it again. The kernel needs
 from the host, e.g. ``virtio_uml.device=<socket>:40`` for a virtio
 Bluetooth controller, or joins an external simulated clock with
 ``time-travel=ext:<socket>``. See `virtio.rst <virtio.rst>`_. ``-u``,
-``-U``, ``-P``, ``-q`` and ``-H`` need QEMU.
+``-U``, ``-P``, ``-q``, ``-H`` and ``-d<log_path>`` need QEMU.
 
 If the kernel has ``CONFIG_UML_TIME_TRAVEL_SUPPORT``, test-runner starts
 **btvirt(1)** ``--time`` as time travel calendar and runs the guest on its
@@ -364,6 +365,18 @@ Running shell with host controller using btproxy
 
 	$ tools/btproxy -u [1]
 	$ tools/test-runner -u -d -k /pathto/bzImage -- /bin/bash [2]
+
+Running bluetoothctl with a clearer console
+--------------------------------------------
+
+To get a clearer bluetoothctl console, use ``-d<log_path>`` to redirect
+bluetoothd logs to a host file, or ``-d/dev/null`` to discard them:
+
+.. code-block::
+
+	$ tools/btproxy -u [1]
+	$ tools/test-runner -u -d/tmp/vm_btd.log -k /path/to/bzImage \
+		-- client/bluetoothctl [2]
 
 Running shell with host controller USB-passthrough
 --------------------------------------------------
