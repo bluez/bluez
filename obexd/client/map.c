@@ -945,6 +945,8 @@ static void parse_type(struct map_msg *msg, const char *value)
 		type = "email";
 	else if (strcasecmp(value, "MMS") == 0)
 		type = "mms";
+	else if (strcasecmp(value, "IM") == 0)
+		type = "im";
 
 	if (g_strcmp0(msg->type, type) == 0)
 		return;
@@ -1534,6 +1536,8 @@ static GObexApparam *parse_filter_type(GObexApparam *apparam,
 			types |= 0x04; /* email */
 		else if (!g_ascii_strcasecmp(string, "mms"))
 			types |= 0x08; /* mms */
+		else if (!g_ascii_strcasecmp(string, "im"))
+			types |= 0x10; /* im */
 
 		dbus_message_iter_next(&array);
 	}
