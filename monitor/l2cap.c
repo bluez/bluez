@@ -154,6 +154,7 @@ struct chan_data {
 	uint8_t  fcs_dir[2];
 	int8_t   req_fcs[2];
 	int8_t   rsp_fcs[2];
+	int8_t   local_is_server;
 	struct l2cap_sdu sdu_rx[2];
 	struct packet_latency tx_l;
 };
@@ -234,6 +235,9 @@ static void assign_scid(const struct l2cap_frame *frame, uint16_t scid,
 	chan_list[n].ctrlid = ctrlid;
 	chan_list[n].mode = mode;
 
+	/* Called for a Connection Request, sent by the client */
+	chan_list[n].local_is_server = frame->in ? 1 : 0;
+
 	/* FCS is used unless both directions negotiate "No FCS" */
 	chan_list[n].fcs = 1;
 	chan_list[n].fcs_dir[0] = 1;
@@ -270,6 +274,25 @@ static void release_scid(const struct l2cap_frame *frame, uint16_t scid)
 				break;
 			}
 		}
+	}
+}
+
+/* Channels of a disconnected ACL link may not have seen a Disconnection
+ * Response.
+ */
+void l2cap_remove_handle(uint16_t index, uint16_t handle)
+{
+	int i;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != index)
+			continue;
+
+		if (chan_list[i].handle != handle)
+			continue;
+
+		reset_sdu_rx(&chan_list[i]);
+		chan_list[i].handle = 0;
 	}
 }
 
@@ -575,6 +598,23 @@ uint16_t l2cap_chan_key(uint16_t index, bool in, uint16_t handle, uint16_t cid)
 		return 0x8000 | i;
 
 	return cid;
+}
+
+static bool is_rfcomm_chan(uint16_t index, bool in, uint16_t handle,
+							uint16_t cid)
+{
+	struct l2cap_frame frame;
+	int i;
+
+	memset(&frame, 0, sizeof(frame));
+	frame.index = index;
+	frame.in = in;
+	frame.handle = handle;
+	frame.cid = cid;
+
+	i = get_chan_data_index(&frame);
+
+	return i >= 0 && chan_list[i].psm == 0x0003;
 }
 
 static struct chan_data *get_chan(const struct l2cap_frame *frame)
@@ -1523,16 +1563,25 @@ static void sig_config_rsp(const struct l2cap_frame *frame)
 static void sig_disconn_req(const struct l2cap_frame *frame)
 {
 	const struct bt_l2cap_pdu_disconn_req *pdu = frame->data;
+	uint16_t scid_key, dcid_key;
 
 	print_cid("Destination", pdu->dcid);
 	print_cid("Source", pdu->scid);
 
-	obex_remove_session(frame->index, frame->handle,
-			l2cap_chan_key(frame->index, !frame->in, frame->handle,
-						le16_to_cpu(pdu->scid)));
-	obex_remove_session(frame->index, frame->handle,
-			l2cap_chan_key(frame->index, frame->in, frame->handle,
-						le16_to_cpu(pdu->dcid)));
+	scid_key = l2cap_chan_key(frame->index, !frame->in, frame->handle,
+						le16_to_cpu(pdu->scid));
+	dcid_key = l2cap_chan_key(frame->index, frame->in, frame->handle,
+						le16_to_cpu(pdu->dcid));
+	obex_remove_session(frame->index, frame->handle, scid_key);
+	obex_remove_session(frame->index, frame->handle, dcid_key);
+
+	if (is_rfcomm_chan(frame->index, !frame->in, frame->handle,
+					le16_to_cpu(pdu->scid)) ||
+			is_rfcomm_chan(frame->index, frame->in, frame->handle,
+					le16_to_cpu(pdu->dcid))) {
+		obex_remove_rfcomm_sessions(frame->index, frame->handle);
+		rfcomm_remove_handle(frame->index, frame->handle);
+	}
 }
 
 static void sig_disconn_rsp(const struct l2cap_frame *frame)
@@ -3411,6 +3460,50 @@ static bool l2cap_sdu_reassemble(struct chan_data *chan, bool in,
 	return true;
 }
 
+/* frag_len is the number of trailing bytes of frame->data carried by the
+ * fragment completing the SDU.
+ */
+static void l2cap_sdu_dispatch(uint16_t index, bool in, uint16_t handle,
+				uint16_t cid, struct l2cap_frame *frame,
+				struct chan_data *chan, uint16_t frag_len)
+{
+	switch (frame->psm) {
+	case 0x0001:
+		sdp_packet(frame);
+		break;
+	case 0x0003:
+		rfcomm_packet(frame);
+		break;
+	case 0x000f:
+		bnep_packet(frame);
+		break;
+	case 0x001f:
+	case 0x0027:
+		/* att_packet() reads the opcode before checking the size */
+		if (frame->size)
+			att_packet(index, in, handle, cid, frame->data,
+							frame->size);
+		break;
+	case 0x0017:
+	case 0x001B:
+		avctp_packet(frame);
+		break;
+	case 0x0019:
+		avdtp_packet(frame);
+		break;
+	default:
+		if (obex_psm(index, handle, frame->psm,
+				chan ? chan->local_is_server : -1) ||
+				(chan && chan->mode == L2CAP_MODE_ERTM &&
+				obex_psm_detect(frame, chan->local_is_server)))
+			obex_packet(frame, l2cap_chan_key(index, in,
+						handle, cid), frag_len);
+		else
+			packet_hexdump(frame->data, frame->size);
+		break;
+	}
+}
+
 void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 			uint16_t psm, const void *data, uint16_t size)
 {
@@ -3478,6 +3571,8 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 					"{chan %d}", cid, size, frame.psm,
 					mode2str(frame.mode), frame.mode,
 					frame.chan);
+			/* For the OBEX PSM role check */
+			chan = get_chan(&frame);
 			break;
 		default:
 			ext_ctrl = get_ext_ctrl(&frame);
@@ -3551,44 +3646,11 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 			break;
 		}
 
-		switch (frame.psm) {
-		case 0x0001:
-			sdp_packet(&frame);
-			break;
-		case 0x0003:
-			rfcomm_packet(&frame);
-			break;
-		case 0x000f:
-			bnep_packet(&frame);
-			break;
-		case 0x001f:
-		case 0x0027:
-			/* att_packet() reads the opcode before checking the
-			 * size
-			 */
-			if (frame.size)
-				att_packet(index, in, handle, cid, frame.data,
-								frame.size);
-			break;
-		case 0x0017:
-		case 0x001B:
-			avctp_packet(&frame);
-			break;
-		case 0x0019:
-			avdtp_packet(&frame);
-			break;
-		default:
-			if (obex_psm(index, handle, frame.psm) ||
-					(frame.mode == L2CAP_MODE_ERTM &&
-					obex_psm_detect(&frame)))
-				obex_packet(&frame, l2cap_chan_key(index, in,
-							handle, cid), frag_len);
-			else
-				packet_hexdump(frame.data, frame.size);
-			break;
-		}
+		l2cap_sdu_dispatch(index, in, handle, cid, &frame, chan,
+								frag_len);
 
 		free(sdu_buf);
+
 		break;
 	}
 }

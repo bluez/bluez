@@ -49,10 +49,74 @@ enum obex_profile {
 	OBEX_PROFILE_BIP,
 };
 
-struct obex_chan_data {
+/* SDP isn't necessarily repeated after an ACL reconnection, so the peer
+ * address is kept to match the new handle.
+ */
+struct obex_link {
 	uint16_t index;
 	uint16_t handle;
+	bool connected;
+	bool has_bdaddr;
+	uint8_t bdaddr[6];
+};
+
+static void obex_link_set(struct obex_link *link, uint16_t index,
+							uint16_t handle)
+{
+	struct packet_conn_data *conn = packet_get_conn_data(handle);
+
+	link->index = index;
+	link->handle = handle;
+	link->connected = true;
+	link->has_bdaddr = conn && conn->index == index;
+	if (link->has_bdaddr)
+		memcpy(link->bdaddr, conn->dst, sizeof(link->bdaddr));
+}
+
+static bool obex_link_match(struct obex_link *link, uint16_t index,
+							uint16_t handle)
+{
+	struct packet_conn_data *conn;
+
+	if (link->index != index)
+		return false;
+
+	if (link->connected && link->handle == handle)
+		return true;
+
+	if (!link->has_bdaddr)
+		return false;
+
+	conn = packet_get_conn_data(handle);
+	if (!conn || conn->index != index)
+		return false;
+
+	if (memcmp(link->bdaddr, conn->dst, sizeof(link->bdaddr)))
+		return false;
+
+	link->handle = handle;
+	link->connected = true;
+
+	return true;
+}
+
+/* Returns whether the entry should be released */
+static bool obex_link_disconnect(struct obex_link *link, uint16_t index,
+							uint16_t handle)
+{
+	if (link->index != index || !link->connected ||
+						link->handle != handle)
+		return false;
+
+	link->connected = false;
+
+	return !link->has_bdaddr;
+}
+
+struct obex_chan_data {
+	struct obex_link link;
 	uint8_t channel;
+	bool local_is_server;
 	char profile[32];
 };
 
@@ -68,9 +132,9 @@ struct obex_req_data {
 static struct obex_req_data obex_req_list[MAX_OBEX_REQ];
 
 void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
-							const char *profile)
+				bool local_is_server, const char *profile)
 {
-	int i, n = -1;
+	int i, n = -1, stale = -1;
 
 	if (!channel)
 		return;
@@ -82,20 +146,27 @@ void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
 			continue;
 		}
 
-		if (obex_chan_list[i].index == index &&
-				obex_chan_list[i].handle == handle &&
-				obex_chan_list[i].channel == channel) {
+		if (obex_link_match(&obex_chan_list[i].link, index, handle) &&
+				obex_chan_list[i].channel == channel &&
+				obex_chan_list[i].local_is_server ==
+							local_is_server) {
 			n = i;
 			break;
 		}
+
+		if (stale < 0 && !obex_chan_list[i].link.connected)
+			stale = i;
 	}
+
+	if (n < 0)
+		n = stale;
 
 	if (n < 0)
 		return;
 
-	obex_chan_list[n].index = index;
-	obex_chan_list[n].handle = handle;
+	obex_link_set(&obex_chan_list[n].link, index, handle);
 	obex_chan_list[n].channel = channel;
+	obex_chan_list[n].local_is_server = local_is_server;
 
 	if (profile)
 		snprintf(obex_chan_list[n].profile,
@@ -105,8 +176,11 @@ void obex_add_channel(uint16_t index, uint16_t handle, uint8_t channel,
 		obex_chan_list[n].profile[0] = '\0';
 }
 
+/* local_is_server is 1 if the local host is the server, 0 if the peer
+ * is, or -1 if unknown, in which case the role isn't checked.
+ */
 bool obex_channel(uint16_t index, uint16_t handle, uint8_t channel,
-							const char **profile)
+				int local_is_server, const char **profile)
 {
 	int i;
 
@@ -117,9 +191,13 @@ bool obex_channel(uint16_t index, uint16_t handle, uint8_t channel,
 		if (!obex_chan_list[i].channel)
 			continue;
 
-		if (obex_chan_list[i].index == index &&
-				obex_chan_list[i].handle == handle &&
+		if (obex_link_match(&obex_chan_list[i].link, index, handle) &&
 				obex_chan_list[i].channel == channel) {
+			if (local_is_server >= 0 &&
+					!!obex_chan_list[i].local_is_server !=
+							!!local_is_server)
+				continue;
+
 			if (profile)
 				*profile = obex_chan_list[i].profile;
 			return true;
@@ -132,16 +210,17 @@ bool obex_channel(uint16_t index, uint16_t handle, uint8_t channel,
 #define MAX_OBEX_PSM 16
 
 struct obex_psm_data {
-	uint16_t index;
-	uint16_t handle;
+	struct obex_link link;
 	uint16_t psm;
+	bool local_is_server;
 };
 
 static struct obex_psm_data obex_psm_list[MAX_OBEX_PSM];
 
-void obex_add_psm(uint16_t index, uint16_t handle, uint16_t psm)
+void obex_add_psm(uint16_t index, uint16_t handle, uint16_t psm,
+						bool local_is_server)
 {
-	int i, n = -1;
+	int i, n = -1, stale = -1;
 
 	if (!psm)
 		return;
@@ -153,23 +232,32 @@ void obex_add_psm(uint16_t index, uint16_t handle, uint16_t psm)
 			continue;
 		}
 
-		if (obex_psm_list[i].index == index &&
-				obex_psm_list[i].handle == handle &&
-				obex_psm_list[i].psm == psm) {
+		if (obex_link_match(&obex_psm_list[i].link, index, handle) &&
+				obex_psm_list[i].psm == psm &&
+				obex_psm_list[i].local_is_server ==
+							local_is_server) {
 			n = i;
 			break;
 		}
+
+		if (stale < 0 && !obex_psm_list[i].link.connected)
+			stale = i;
 	}
+
+	if (n < 0)
+		n = stale;
 
 	if (n < 0)
 		return;
 
-	obex_psm_list[n].index = index;
-	obex_psm_list[n].handle = handle;
+	obex_link_set(&obex_psm_list[n].link, index, handle);
 	obex_psm_list[n].psm = psm;
+	obex_psm_list[n].local_is_server = local_is_server;
 }
 
-bool obex_psm(uint16_t index, uint16_t handle, uint16_t psm)
+/* local_is_server as for obex_channel() */
+bool obex_psm(uint16_t index, uint16_t handle, uint16_t psm,
+						int local_is_server)
 {
 	int i;
 
@@ -180,9 +268,14 @@ bool obex_psm(uint16_t index, uint16_t handle, uint16_t psm)
 		if (!obex_psm_list[i].psm)
 			continue;
 
-		if (obex_psm_list[i].index == index &&
-				obex_psm_list[i].handle == handle &&
-				obex_psm_list[i].psm == psm)
+		if (obex_psm_list[i].psm != psm ||
+				!obex_link_match(&obex_psm_list[i].link, index,
+								handle))
+			continue;
+
+		if (local_is_server < 0 ||
+				!!obex_psm_list[i].local_is_server ==
+							!!local_is_server)
 			return true;
 	}
 
@@ -192,7 +285,7 @@ bool obex_psm(uint16_t index, uint16_t handle, uint16_t psm)
 /* A GOEP client may connect to a dynamic PSM learned from a cached SDP
  * record, so recognize the channel from its initial Connect request.
  */
-bool obex_psm_detect(const struct l2cap_frame *frame)
+bool obex_psm_detect(const struct l2cap_frame *frame, bool local_is_server)
 {
 	const uint8_t *data = frame->data;
 
@@ -204,7 +297,8 @@ bool obex_psm_detect(const struct l2cap_frame *frame)
 				data[3] != 0x10)
 		return false;
 
-	obex_add_psm(frame->index, frame->handle, frame->psm);
+	obex_add_psm(frame->index, frame->handle, frame->psm,
+							local_is_server);
 
 	return true;
 }
@@ -266,34 +360,14 @@ void obex_remove_session(uint16_t index, uint16_t handle, uint16_t channel)
 	obex_clear_profile(index, handle, channel);
 }
 
-void obex_disconnect_handle(uint16_t index, uint16_t handle)
+void obex_remove_all_sessions(uint16_t index, uint16_t handle)
 {
 	int i;
-
-	for (i = 0; i < MAX_OBEX_CHAN; i++) {
-		if (!obex_chan_list[i].channel)
-			continue;
-
-		if (obex_chan_list[i].index == index &&
-				obex_chan_list[i].handle == handle)
-			memset(&obex_chan_list[i], 0,
-						sizeof(obex_chan_list[i]));
-	}
 
 	for (i = 0; i < MAX_OBEX_REQ; i++) {
 		if (obex_req_list[i].index == index &&
 				obex_req_list[i].handle == handle)
 			memset(&obex_req_list[i], 0, sizeof(obex_req_list[i]));
-	}
-
-	for (i = 0; i < MAX_OBEX_PSM; i++) {
-		if (!obex_psm_list[i].psm)
-			continue;
-
-		if (obex_psm_list[i].index == index &&
-				obex_psm_list[i].handle == handle)
-			memset(&obex_psm_list[i], 0,
-						sizeof(obex_psm_list[i]));
 	}
 
 	for (i = 0; i < MAX_OBEX_PROFILE; i++) {
@@ -304,6 +378,62 @@ void obex_disconnect_handle(uint16_t index, uint16_t handle)
 				obex_profile_list[i].handle == handle)
 			memset(&obex_profile_list[i], 0,
 					sizeof(obex_profile_list[i]));
+	}
+}
+
+/* Session keys above it are L2CAP ones, see l2cap_chan_key() */
+#define MAX_RFCOMM_DLCI 0x3f
+
+void obex_remove_rfcomm_sessions(uint16_t index, uint16_t handle)
+{
+	int i;
+
+	for (i = 0; i < MAX_OBEX_REQ; i++) {
+		if (obex_req_list[i].channel > MAX_RFCOMM_DLCI)
+			continue;
+
+		if (obex_req_list[i].index == index &&
+				obex_req_list[i].handle == handle)
+			memset(&obex_req_list[i], 0, sizeof(obex_req_list[i]));
+	}
+
+	for (i = 0; i < MAX_OBEX_PROFILE; i++) {
+		if (!obex_profile_list[i].channel ||
+				obex_profile_list[i].channel >
+							MAX_RFCOMM_DLCI)
+			continue;
+
+		if (obex_profile_list[i].index == index &&
+				obex_profile_list[i].handle == handle)
+			memset(&obex_profile_list[i], 0,
+					sizeof(obex_profile_list[i]));
+	}
+}
+
+void obex_disconnect_handle(uint16_t index, uint16_t handle)
+{
+	int i;
+
+	for (i = 0; i < MAX_OBEX_CHAN; i++) {
+		if (!obex_chan_list[i].channel)
+			continue;
+
+		if (obex_link_disconnect(&obex_chan_list[i].link, index,
+								handle))
+			memset(&obex_chan_list[i], 0,
+						sizeof(obex_chan_list[i]));
+	}
+
+	obex_remove_all_sessions(index, handle);
+
+	for (i = 0; i < MAX_OBEX_PSM; i++) {
+		if (!obex_psm_list[i].psm)
+			continue;
+
+		if (obex_link_disconnect(&obex_psm_list[i].link, index,
+								handle))
+			memset(&obex_psm_list[i], 0,
+						sizeof(obex_psm_list[i]));
 	}
 }
 
@@ -504,6 +634,7 @@ static uint16_t obex_de_uuid16(const uint8_t *data, uint32_t size)
  * carrying OBEX. Returns whether it carries OBEX.
  */
 static bool obex_scan_proto_list(uint16_t index, uint16_t handle,
+				bool local_is_server,
 				const uint8_t *data, uint32_t size,
 				const char *profile)
 {
@@ -565,9 +696,10 @@ next:
 	}
 
 	if (have_obex && channel)
-		obex_add_channel(index, handle, channel, profile);
+		obex_add_channel(index, handle, channel, local_is_server,
+								profile);
 	else if (have_obex && psm)
-		obex_add_psm(index, handle, psm);
+		obex_add_psm(index, handle, psm, local_is_server);
 
 	return have_obex;
 }
@@ -596,6 +728,7 @@ static bool obex_scan_svclass(const uint8_t *data, uint32_t size,
 }
 
 static void obex_scan_attr_list(uint16_t index, uint16_t handle,
+				bool local_is_server,
 				const uint8_t *data, uint32_t size)
 {
 	uint32_t pos = 0;
@@ -631,7 +764,9 @@ static void obex_scan_attr_list(uint16_t index, uint16_t handle,
 							sizeof(profile));
 			break;
 		case SDP_ATTR_PROTO_DESC_LIST:
-			if (obex_scan_proto_list(index, handle, attr_val,
+			if (obex_scan_proto_list(index, handle,
+							local_is_server,
+							attr_val,
 							attr_size, profile))
 				have_obex = true;
 			break;
@@ -652,7 +787,9 @@ static void obex_scan_attr_list(uint16_t index, uint16_t handle,
 
 				if (atype == SDP_DE_SEQ &&
 						obex_scan_proto_list(index,
-								handle, aval,
+								handle,
+								local_is_server,
+								aval,
 								avsize,
 								profile))
 					have_obex = true;
@@ -674,7 +811,7 @@ static void obex_scan_attr_list(uint16_t index, uint16_t handle,
 	}
 
 	if (have_obex && goep_psm)
-		obex_add_psm(index, handle, goep_psm);
+		obex_add_psm(index, handle, goep_psm, local_is_server);
 }
 
 /* nested is set for a Service Search Attribute Response, which holds a
@@ -687,13 +824,16 @@ void obex_sdp_scan(const struct l2cap_frame *frame, const uint8_t *data,
 	const uint8_t *val;
 	uint32_t vsize;
 	uint32_t pos = 0;
+	/* The device sending the record is the server */
+	bool local_is_server = !frame->in;
 
 	if (!obex_de_next(data, size, &type, &val, &vsize) ||
 							type != SDP_DE_SEQ)
 		return;
 
 	if (!nested) {
-		obex_scan_attr_list(frame->index, frame->handle, val, vsize);
+		obex_scan_attr_list(frame->index, frame->handle,
+						local_is_server, val, vsize);
 		return;
 	}
 
@@ -709,7 +849,7 @@ void obex_sdp_scan(const struct l2cap_frame *frame, const uint8_t *data,
 
 		if (rtype == SDP_DE_SEQ)
 			obex_scan_attr_list(frame->index, frame->handle,
-							rval, rvsize);
+						local_is_server, rval, rvsize);
 
 		pos += relemlen;
 	}
