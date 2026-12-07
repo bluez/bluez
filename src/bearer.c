@@ -675,6 +675,28 @@ void btd_bearer_conn_params(struct btd_bearer *bearer, uint32_t interval,
 	}
 }
 
+bool btd_bearer_get_conn_params(struct btd_bearer *bearer, uint32_t *interval,
+				uint16_t *latency, uint16_t *supv_timeout,
+				uint16_t *subrate)
+{
+	if (!bearer || !bearer->conn_params)
+		return false;
+
+	if (interval)
+		*interval = bearer->interval;
+
+	if (latency)
+		*latency = bearer->latency;
+
+	if (supv_timeout)
+		*supv_timeout = bearer->supv_timeout;
+
+	if (subrate)
+		*subrate = bearer->subrate;
+
+	return true;
+}
+
 static void bearer_clear_conn_params(struct btd_bearer *bearer)
 {
 	if (!bearer->conn_params)
