@@ -35,6 +35,7 @@
 #include "rfcomm.h"
 #include "bnep.h"
 #include "att.h"
+#include "obex.h"
 
 #define L2CAP_MODE_BASIC		0x00
 #define L2CAP_MODE_RETRANS		0x01
@@ -1428,6 +1429,13 @@ static void sig_disconn_req(const struct l2cap_frame *frame)
 
 	print_cid("Destination", pdu->dcid);
 	print_cid("Source", pdu->scid);
+
+	obex_remove_session(frame->index, frame->handle,
+			l2cap_chan_key(frame->index, !frame->in, frame->handle,
+						le16_to_cpu(pdu->scid)));
+	obex_remove_session(frame->index, frame->handle,
+			l2cap_chan_key(frame->index, frame->in, frame->handle,
+						le16_to_cpu(pdu->dcid)));
 }
 
 static void sig_disconn_rsp(const struct l2cap_frame *frame)
@@ -3000,7 +3008,13 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 			avdtp_packet(&frame);
 			break;
 		default:
-			packet_hexdump(data, size);
+			if (obex_psm(index, handle, frame.psm) ||
+					(frame.mode == L2CAP_MODE_ERTM &&
+					obex_psm_detect(&frame)))
+				obex_packet(&frame, l2cap_chan_key(index, in,
+								handle, cid));
+			else
+				packet_hexdump(frame.data, frame.size);
 			break;
 		}
 		break;
