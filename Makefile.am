@@ -712,10 +712,10 @@ unit_tests += unit/test-hfp
 unit_test_hfp_SOURCES = unit/test-hfp.c
 unit_test_hfp_LDADD = src/libshared-glib.la $(GLIB_LIBS)
 
-unit_tests += unit/test-asha-interval
+unit_tests += unit/test-asha
 
-unit_test_asha_interval_SOURCES = unit/test-asha-interval.c
-unit_test_asha_interval_LDADD = src/libshared-glib.la \
+unit_test_asha_SOURCES = unit/test-asha.c
+unit_test_asha_LDADD = src/libshared-glib.la \
 	lib/libbluetooth-internal.la $(GLIB_LIBS)
 
 unit_tests += unit/test-gdbus-client

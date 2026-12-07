@@ -99,7 +99,7 @@ unit/test-tester
 unit/test-mainloop
 unit/test-ringbuf
 unit/test-queue
-unit/test-asha-interval
+unit/test-asha
 unit/test-util
 unit/test-eir
 unit/test-uuid
