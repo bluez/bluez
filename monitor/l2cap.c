@@ -86,8 +86,57 @@
 #define L2CAP_SAR_START		0x01
 #define L2CAP_SAR_END		0x02
 #define L2CAP_SAR_CONTINUE	0x03
+#define L2CAP_SAR_NONE		0xff	/* S-frame, no SAR field */
 
 #define MAX_CHAN 64
+
+/* ERTM/Streaming mode SAR fragment (Start/Continuation/End) waiting for
+ * the rest of its SDU.
+ */
+struct l2cap_sdu_fragment {
+	struct l2cap_sdu_fragment *next;	/* all pending fragments */
+	struct l2cap_sdu_fragment *prev;
+	struct l2cap_sdu_fragment *slot_next;	/* same TxSeq */
+	uint32_t pos;		/* absolute TxSeq position, see l2cap_sdu */
+	uint8_t sar;
+	uint16_t sdu_len;	/* total SDU length, Start only */
+	uint16_t len;
+	uint8_t data[];
+};
+
+/* Per direction SAR reassembly state of an ERTM/Streaming mode channel.
+ *
+ * An SDU is decoded when the frame completing it is received, so that
+ * the output follows the capture order, even if ERTM retransmissions
+ * complete an SDU after a later one has already been decoded.
+ *
+ * TxSeq values are mapped to an absolute position which doesn't wrap,
+ * relative to the most advanced TxSeq received (high/high_pos). seen is
+ * a bitmap, indexed by TxSeq, of the frames received within the last
+ * seq_mod positions, used to detect retransmitted duplicates.
+ */
+struct l2cap_sdu {
+	bool valid;
+	uint16_t seq_mod;
+	uint16_t high;
+	uint32_t high_pos;
+	bool ack_valid;
+	bool ack_received;	/* ack received by the local host */
+	bool ack_inferred;	/* ack not seen, taken from the first TxSeq */
+	uint16_t ack;		/* last ReqSeq acknowledging this direction */
+	uint8_t *seen;
+	struct l2cap_sdu_fragment *fragments;
+	struct l2cap_sdu_fragment **slots;	/* indexed by TxSeq */
+	uint32_t pending_count;
+	uint32_t pending_bytes;
+};
+
+/* Bounds on fragments kept per direction while waiting for the rest of
+ * their SDU: room for an SDU of the maximum length plus out-of-order
+ * fragments of the following ones.
+ */
+#define MAX_SDU_PENDING_FRAGMENTS	8192
+#define MAX_SDU_PENDING_BYTES		(4 * 65536)
 
 struct chan_data {
 	uint16_t index;
@@ -105,10 +154,31 @@ struct chan_data {
 	uint8_t  fcs_dir[2];
 	int8_t   req_fcs[2];
 	int8_t   rsp_fcs[2];
+	struct l2cap_sdu sdu_rx[2];
 	struct packet_latency tx_l;
 };
 
 static struct chan_data chan_list[MAX_CHAN];
+
+static void reset_sdu(struct l2cap_sdu *sdu)
+{
+	struct l2cap_sdu_fragment *fragment;
+
+	while ((fragment = sdu->fragments)) {
+		sdu->fragments = fragment->next;
+		free(fragment);
+	}
+
+	free(sdu->seen);
+	free(sdu->slots);
+	memset(sdu, 0, sizeof(*sdu));
+}
+
+static void reset_sdu_rx(struct chan_data *chan)
+{
+	reset_sdu(&chan->sdu_rx[0]);
+	reset_sdu(&chan->sdu_rx[1]);
+}
 
 static void assign_scid(const struct l2cap_frame *frame, uint16_t scid,
 			uint16_t psm, uint8_t mode, uint8_t ctrlid)
@@ -149,6 +219,7 @@ static void assign_scid(const struct l2cap_frame *frame, uint16_t scid,
 	if (n < 0)
 		return;
 
+	reset_sdu_rx(&chan_list[n]);
 	memset(&chan_list[n], 0, sizeof(chan_list[n]));
 	chan_list[n].index = frame->index;
 	chan_list[n].handle = frame->handle;
@@ -188,11 +259,13 @@ static void release_scid(const struct l2cap_frame *frame, uint16_t scid)
 
 		if (frame->in) {
 			if (chan_list[i].scid == scid) {
+				reset_sdu_rx(&chan_list[i]);
 				chan_list[i].handle = 0;
 				break;
 			}
 		} else {
 			if (chan_list[i].dcid == scid) {
+				reset_sdu_rx(&chan_list[i]);
 				chan_list[i].handle = 0;
 				break;
 			}
@@ -638,76 +711,100 @@ static char *mode2str(uint8_t mode)
 	}
 }
 
-static void l2cap_ctrl_ext_parse(struct l2cap_frame *frame, uint32_t ctrl)
+static uint8_t l2cap_ctrl_ext_parse(struct l2cap_frame *frame, uint32_t ctrl,
+					uint16_t *sdu_len, uint16_t *txseq,
+					uint16_t *reqseq, bool *ack)
 {
+	uint8_t sar = L2CAP_SAR_NONE;
+
+	*reqseq = (ctrl & L2CAP_EXT_CTRL_REQSEQ_MASK) >>
+						L2CAP_EXT_CTRL_REQSEQ_SHIFT;
+
 	display_printf("      %s:",
 		ctrl & L2CAP_EXT_CTRL_FRAME_TYPE ? "S-frame" : "I-frame");
 
 	if (ctrl & L2CAP_EXT_CTRL_FRAME_TYPE) {
-		display_printf(" %s",
-		supervisory2str((ctrl & L2CAP_EXT_CTRL_SUPERVISE_MASK) >>
-						L2CAP_EXT_CTRL_SUPER_SHIFT));
+		uint8_t super = (ctrl & L2CAP_EXT_CTRL_SUPERVISE_MASK) >>
+						L2CAP_EXT_CTRL_SUPER_SHIFT;
+
+		display_printf(" %s", supervisory2str(super));
+
+		/* SREJ without P-bit requests a single retransmission,
+		 * its ReqSeq doesn't acknowledge the preceding frames.
+		 */
+		*ack = super != L2CAP_SUPER_SREJ ||
+					(ctrl & L2CAP_EXT_CTRL_POLL);
 
 		if (ctrl & L2CAP_EXT_CTRL_POLL)
 			display_printf(" P-bit");
 	} else {
-		uint8_t sar = (ctrl & L2CAP_EXT_CTRL_SAR_MASK) >>
+		sar = (ctrl & L2CAP_EXT_CTRL_SAR_MASK) >>
 						L2CAP_EXT_CTRL_SAR_SHIFT;
 		display_printf(" %s", sar2str(sar));
 		if (sar == L2CAP_SAR_START) {
-			uint16_t len;
+			if (!l2cap_frame_get_le16(frame, sdu_len))
+				return L2CAP_SAR_NONE;
 
-			if (!l2cap_frame_get_le16(frame, &len))
-				return;
-
-			display_printf(" (len %d)", len);
+			display_printf(" (len %d)", *sdu_len);
 		}
-		display_printf(" TxSeq %d",
-			(ctrl & L2CAP_EXT_CTRL_TXSEQ_MASK) >>
-						L2CAP_EXT_CTRL_TXSEQ_SHIFT);
+		*txseq = (ctrl & L2CAP_EXT_CTRL_TXSEQ_MASK) >>
+						L2CAP_EXT_CTRL_TXSEQ_SHIFT;
+		display_printf(" TxSeq %d", *txseq);
 	}
 
-	display_printf(" ReqSeq %d", (ctrl & L2CAP_EXT_CTRL_REQSEQ_MASK) >>
-						L2CAP_EXT_CTRL_REQSEQ_SHIFT);
+	display_printf(" ReqSeq %d", *reqseq);
 
 	if (ctrl & L2CAP_EXT_CTRL_FINAL)
 		display_printf(" F-bit");
+
+	return sar;
 }
 
-static void l2cap_ctrl_parse(struct l2cap_frame *frame, uint32_t ctrl)
+static uint8_t l2cap_ctrl_parse(struct l2cap_frame *frame, uint32_t ctrl,
+					uint16_t *sdu_len, uint16_t *txseq,
+					uint16_t *reqseq, bool *ack)
 {
+	uint8_t sar = L2CAP_SAR_NONE;
+
+	*reqseq = (ctrl & L2CAP_CTRL_REQSEQ_MASK) >>
+						L2CAP_CTRL_REQSEQ_SHIFT;
+
 	display_printf("      %s:",
 			ctrl & L2CAP_CTRL_FRAME_TYPE ? "S-frame" : "I-frame");
 
 	if (ctrl & 0x01) {
-		display_printf(" %s",
-			supervisory2str((ctrl & L2CAP_CTRL_SUPERVISE_MASK) >>
-						L2CAP_CTRL_SUPER_SHIFT));
+		uint8_t super = (ctrl & L2CAP_CTRL_SUPERVISE_MASK) >>
+						L2CAP_CTRL_SUPER_SHIFT;
+
+		display_printf(" %s", supervisory2str(super));
+
+		/* SREJ without P-bit requests a single retransmission,
+		 * its ReqSeq doesn't acknowledge the preceding frames.
+		 */
+		*ack = super != L2CAP_SUPER_SREJ || (ctrl & L2CAP_CTRL_POLL);
 
 		if (ctrl & L2CAP_CTRL_POLL)
 			display_printf(" P-bit");
 	} else {
-		uint8_t sar;
-
 		sar = (ctrl & L2CAP_CTRL_SAR_MASK) >> L2CAP_CTRL_SAR_SHIFT;
 		display_printf(" %s", sar2str(sar));
 		if (sar == L2CAP_SAR_START) {
-			uint16_t len;
+			if (!l2cap_frame_get_le16(frame, sdu_len))
+				return L2CAP_SAR_NONE;
 
-			if (!l2cap_frame_get_le16(frame, &len))
-				return;
-
-			display_printf(" (len %d)", len);
+			display_printf(" (len %d)", *sdu_len);
 		}
-		display_printf(" TxSeq %d", (ctrl & L2CAP_CTRL_TXSEQ_MASK) >>
-						L2CAP_CTRL_TXSEQ_SHIFT);
+		*txseq = (ctrl & L2CAP_CTRL_TXSEQ_MASK) >>
+						L2CAP_CTRL_TXSEQ_SHIFT;
+		display_printf(" TxSeq %d", *txseq);
 	}
 
-	display_printf(" ReqSeq %d", (ctrl & L2CAP_CTRL_REQSEQ_MASK) >>
-						L2CAP_CTRL_REQSEQ_SHIFT);
+	display_printf(" ReqSeq %d", *reqseq);
 
 	if (ctrl & L2CAP_CTRL_FINAL)
 		display_printf(" F-bit");
+
+	return sar;
 }
 
 #define MAX_INDEX 16
@@ -2885,6 +2982,435 @@ static void smp_packet(uint16_t index, bool in, uint16_t handle,
 	opcode_data->func(&frame);
 }
 
+static bool sdu_seen(const struct l2cap_sdu *sdu, uint16_t txseq)
+{
+	return sdu->seen[txseq / 8] & (1 << (txseq % 8));
+}
+
+static void sdu_set_seen(struct l2cap_sdu *sdu, uint16_t txseq, bool seen)
+{
+	if (seen)
+		sdu->seen[txseq / 8] |= 1 << (txseq % 8);
+	else
+		sdu->seen[txseq / 8] &= ~(1 << (txseq % 8));
+}
+
+static struct l2cap_sdu_fragment *sdu_find(const struct l2cap_sdu *sdu,
+								uint32_t pos)
+{
+	struct l2cap_sdu_fragment *fragment;
+
+	for (fragment = sdu->slots[pos % sdu->seq_mod]; fragment;
+					fragment = fragment->slot_next) {
+		if (fragment->pos == pos)
+			return fragment;
+	}
+
+	return NULL;
+}
+
+static void sdu_insert(struct l2cap_sdu *sdu,
+					struct l2cap_sdu_fragment *fragment)
+{
+	struct l2cap_sdu_fragment **slot;
+
+	slot = &sdu->slots[fragment->pos % sdu->seq_mod];
+	fragment->slot_next = *slot;
+	*slot = fragment;
+
+	fragment->prev = NULL;
+	fragment->next = sdu->fragments;
+	if (sdu->fragments)
+		sdu->fragments->prev = fragment;
+	sdu->fragments = fragment;
+
+	sdu->pending_count++;
+	sdu->pending_bytes += fragment->len;
+}
+
+static void sdu_remove(struct l2cap_sdu *sdu,
+					struct l2cap_sdu_fragment *fragment)
+{
+	struct l2cap_sdu_fragment **slot;
+
+	slot = &sdu->slots[fragment->pos % sdu->seq_mod];
+	while (*slot != fragment)
+		slot = &(*slot)->slot_next;
+	*slot = fragment->slot_next;
+
+	if (fragment->prev)
+		fragment->prev->next = fragment->next;
+	else
+		sdu->fragments = fragment->next;
+	if (fragment->next)
+		fragment->next->prev = fragment->prev;
+
+	sdu->pending_count--;
+	sdu->pending_bytes -= fragment->len;
+	free(fragment);
+}
+
+static void sdu_clear(struct l2cap_sdu *sdu)
+{
+	while (sdu->fragments)
+		sdu_remove(sdu, sdu->fragments);
+}
+
+/* Map txseq to its absolute position. ERTM only retransmits frames not
+ * yet acknowledged, so a TxSeq not before the last ReqSeq is a
+ * retransmission. When the local host received that ReqSeq, the peer
+ * did too and anything else is a new frame. When the local host sent
+ * it, it may have been lost, so a TxSeq at most half the sequence space
+ * behind the most advanced one is a retransmission too. Streaming mode
+ * has no retransmission at all.
+ */
+static uint32_t sdu_pos(const struct l2cap_sdu *sdu, uint16_t txseq,
+							bool streaming)
+{
+	uint16_t m = sdu->seq_mod;
+	uint16_t behind = (sdu->high - txseq + m) % m;
+
+	bool unacked;
+
+	if (streaming)
+		return sdu->high_pos + (behind ? m - behind : m);
+
+	unacked = sdu->ack_valid && (txseq - sdu->ack + m) % m <
+					(sdu->high + 1 - sdu->ack + m) % m;
+
+	if (unacked || (behind < m / 2 &&
+				!(sdu->ack_valid && sdu->ack_received)))
+		return sdu->high_pos - behind;
+
+	return sdu->high_pos + m - behind;
+}
+
+/* Move the most advanced position forward. Positions entering the
+ * window reuse the TxSeq of positions a full cycle back, which can no
+ * longer be retransmitted, so forget them for duplicate detection.
+ *
+ * A fragment at such an expired position is only still useful if its
+ * SDU has no gap there, i.e. if it belongs to the contiguous run going
+ * from a Start up to the last expired position, as an SDU can have
+ * more fragments than the sequence space. Any other one is behind a
+ * gap which can't be filled anymore.
+ */
+static void sdu_advance(struct l2cap_sdu *sdu, uint16_t txseq, uint32_t pos)
+{
+	struct l2cap_sdu_fragment *fragment, *next;
+	uint32_t p, first = 0, last = pos - sdu->seq_mod;
+	bool expired = false, live = false;
+
+	if (pos - sdu->high_pos >= sdu->seq_mod)
+		memset(sdu->seen, 0, (sdu->seq_mod + 7) / 8);
+	else
+		for (p = sdu->high_pos + 1; p != pos + 1; p++)
+			sdu_set_seen(sdu, p % sdu->seq_mod, false);
+
+	for (fragment = sdu->fragments; fragment; fragment = fragment->next) {
+		if (pos - fragment->pos >= sdu->seq_mod) {
+			expired = true;
+			break;
+		}
+	}
+
+	if (!expired)
+		goto done;
+
+	p = last;
+	while ((fragment = sdu_find(sdu, p)) &&
+				fragment->sar == L2CAP_SAR_CONTINUE)
+		p--;
+
+	if (fragment && fragment->sar == L2CAP_SAR_START) {
+		first = p;
+		live = true;
+	}
+
+	for (fragment = sdu->fragments; fragment; fragment = next) {
+		next = fragment->next;
+
+		if (pos - fragment->pos >= sdu->seq_mod && (!live ||
+				fragment->pos - first > last - first))
+			sdu_remove(sdu, fragment);
+	}
+
+done:
+	sdu->high = txseq;
+	sdu->high_pos = pos;
+}
+
+/* When a ReqSeq covers more frames since the previous one than were
+ * captured as sent, the others were not captured: move the most advanced
+ * position past them so that the following new frames aren't taken for
+ * retransmissions.
+ *
+ * ReqSeq never moves backward, so this applies to any advance up to the
+ * full transmit window, except from an inferred ack: frames before the
+ * first one captured may still be unacknowledged, so a ReqSeq behind it
+ * is expected and is told apart from an advance by being within half
+ * the sequence space.
+ */
+static void l2cap_sdu_ack(struct chan_data *chan, bool in, uint16_t reqseq)
+{
+	struct l2cap_sdu *sdu = &chan->sdu_rx[in ? 0 : 1];
+	uint16_t m, prev, acked, sent;
+	bool had_ack, inferred;
+
+	if (chan->mode != L2CAP_MODE_ERTM)
+		return;
+
+	prev = sdu->ack;
+	had_ack = sdu->ack_valid;
+	inferred = sdu->ack_inferred;
+
+	sdu->ack = reqseq;
+	sdu->ack_valid = true;
+	sdu->ack_received = in;
+	sdu->ack_inferred = false;
+
+	if (!sdu->valid || !had_ack)
+		return;
+
+	m = sdu->seq_mod;
+	acked = (reqseq - prev + m) % m;
+	sent = (sdu->high + 1 - prev + m) % m;
+
+	if (acked > sent && (!inferred || acked - sent < m / 2))
+		sdu_advance(sdu, (reqseq - 1 + m) % m,
+					sdu->high_pos + acked - sent);
+}
+
+/* A frame beginning an SDU (Start/Unsegmented) at pos means that an
+ * unfinished SDU ending right before it can never complete, and one
+ * ending an SDU (End/Unsegmented) means the same for Continuation/End
+ * fragments right after it, which lack a Start.
+ */
+static void sdu_drop_dead(struct l2cap_sdu *sdu, uint8_t sar, uint32_t pos)
+{
+	struct l2cap_sdu_fragment *fragment;
+	bool dropped = false;
+
+	if (sar == L2CAP_SAR_START || sar == L2CAP_SAR_UNSEGMENTED) {
+		uint32_t p = pos - 1;
+
+		while ((fragment = sdu_find(sdu, p)) &&
+				fragment->sar != L2CAP_SAR_END) {
+			bool start = fragment->sar == L2CAP_SAR_START;
+
+			sdu_remove(sdu, fragment);
+			dropped = true;
+			if (start)
+				break;
+			p--;
+		}
+	}
+
+	if (sar == L2CAP_SAR_END || sar == L2CAP_SAR_UNSEGMENTED) {
+		uint32_t p = pos + 1;
+
+		while ((fragment = sdu_find(sdu, p)) &&
+				fragment->sar != L2CAP_SAR_START) {
+			bool end = fragment->sar == L2CAP_SAR_END;
+
+			sdu_remove(sdu, fragment);
+			dropped = true;
+			if (end)
+				break;
+			p++;
+		}
+	}
+
+	if (dropped)
+		print_text(COLOR_ERROR, "incomplete SDU discarded");
+}
+
+/* Returns true when frame holds a payload to dispatch. *owned is set when
+ * frame->data was replaced by a reassembled SDU to be freed by the caller.
+ * *final_len is the number of trailing bytes of frame->data carried by
+ * this fragment, i.e. not already shown with an earlier one.
+ */
+static bool l2cap_sdu_reassemble(struct chan_data *chan, bool in,
+					uint8_t sar, uint16_t sdu_len,
+					uint16_t txseq, uint16_t seq_mod,
+					struct l2cap_frame *frame, bool *owned,
+					uint16_t *final_len)
+{
+	struct l2cap_sdu *sdu;
+	struct l2cap_sdu_fragment *fragment, *start, *end, *next;
+	bool streaming, mismatch = false;
+	uint32_t pos, len, total, offset = 0;
+	uint8_t *data;
+
+	*owned = false;
+	*final_len = frame->size;
+
+	if (!chan)
+		return true;
+
+	sdu = &chan->sdu_rx[in ? 1 : 0];
+	streaming = chan->mode == L2CAP_MODE_STREAMING;
+
+	if (sdu->valid && sdu->seq_mod != seq_mod)
+		reset_sdu(sdu);
+
+	if (!sdu->valid) {
+		sdu->seen = calloc(1, (seq_mod + 7) / 8);
+		sdu->slots = calloc(seq_mod, sizeof(*sdu->slots));
+		if (!sdu->seen || !sdu->slots) {
+			free(sdu->seen);
+			free(sdu->slots);
+			sdu->seen = NULL;
+			sdu->slots = NULL;
+			return sar == L2CAP_SAR_UNSEGMENTED;
+		}
+
+		sdu->valid = true;
+		sdu->seq_mod = seq_mod;
+		/* Keep positions congruent to TxSeq, which indexes seen */
+		sdu->high = txseq;
+		sdu->high_pos = txseq;
+		pos = txseq;
+
+		/* Until a ReqSeq is seen, the first frame captured is the
+		 * oldest one which may still be unacknowledged.
+		 */
+		if (!sdu->ack_valid) {
+			sdu->ack = txseq;
+			sdu->ack_valid = true;
+			sdu->ack_received = false;
+			sdu->ack_inferred = true;
+		}
+	} else {
+		pos = sdu_pos(sdu, txseq, streaming);
+
+		if (pos - sdu->high_pos - 1 < seq_mod) {
+			sdu_advance(sdu, txseq, pos);
+		} else if (sdu_seen(sdu, txseq)) {
+			print_text(COLOR_ERROR,
+				"duplicate segment TxSeq %u discarded", txseq);
+			return false;
+		}
+	}
+
+	sdu_set_seen(sdu, txseq, true);
+	sdu_drop_dead(sdu, sar, pos);
+
+	if (sar == L2CAP_SAR_UNSEGMENTED)
+		return true;
+
+	if (streaming && sar != L2CAP_SAR_START && !sdu_find(sdu, pos - 1)) {
+		print_text(COLOR_ERROR, "gap in reassembly, discarding SDU");
+		sdu_clear(sdu);
+		return false;
+	}
+
+	if (sdu->pending_count >= MAX_SDU_PENDING_FRAGMENTS ||
+			sdu->pending_bytes + frame->size >
+						MAX_SDU_PENDING_BYTES) {
+		print_text(COLOR_ERROR,
+			"reassembly limit exceeded, pending SDUs discarded");
+		sdu_clear(sdu);
+	}
+
+	fragment = malloc(sizeof(*fragment) + frame->size);
+	if (!fragment)
+		return false;
+
+	fragment->pos = pos;
+	fragment->sar = sar;
+	fragment->sdu_len = sdu_len;
+	fragment->len = frame->size;
+	if (frame->size)
+		memcpy(fragment->data, frame->data, frame->size);
+	sdu_insert(sdu, fragment);
+
+	/* Look for the contiguous run of fragments around this one */
+	len = fragment->len;
+
+	start = fragment;
+	while (start->sar != L2CAP_SAR_START) {
+		next = sdu_find(sdu, start->pos - 1);
+		if (!next || (next->sar != L2CAP_SAR_START &&
+					next->sar != L2CAP_SAR_CONTINUE))
+			break;
+		start = next;
+		len += next->len;
+	}
+
+	end = fragment;
+	while (end->sar != L2CAP_SAR_END) {
+		next = sdu_find(sdu, end->pos + 1);
+		if (!next || (next->sar != L2CAP_SAR_CONTINUE &&
+					next->sar != L2CAP_SAR_END))
+			break;
+		end = next;
+		len += next->len;
+	}
+
+	if (start->sar != L2CAP_SAR_START)
+		return false;
+
+	if (end->sar != L2CAP_SAR_END) {
+		uint32_t p, last;
+
+		if (len <= start->sdu_len)
+			return false;
+
+		/* Already longer than its declared length */
+		print_text(COLOR_ERROR,
+				"SDU length exceeded, discarding SDU");
+
+		last = end->pos;
+		for (p = start->pos; p != last + 1; p++)
+			sdu_remove(sdu, sdu_find(sdu, p));
+
+		return false;
+	}
+
+	total = start->sdu_len;
+	data = malloc(total ? total : 1);
+	if (!data)
+		return false;
+
+	len = 0;
+	next = start;
+
+	for (;;) {
+		uint32_t n = next->len;
+		uint32_t next_pos = next->pos + 1;
+		bool last = next == end;
+
+		if (next == fragment)
+			offset = len;
+
+		if (n > total - len) {
+			n = total - len;
+			mismatch = true;
+		}
+
+		if (n)
+			memcpy(data + len, next->data, n);
+		len += n;
+
+		sdu_remove(sdu, next);
+		if (last)
+			break;
+
+		next = sdu_find(sdu, next_pos);
+	}
+
+	if (mismatch || len != total)
+		print_text(COLOR_ERROR, "reassembled SDU length mismatch");
+
+	frame->data = data;
+	frame->size = len;
+	*owned = true;
+	*final_len = len - offset;
+
+	return true;
+}
+
 void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 			uint16_t psm, const void *data, uint16_t size)
 {
@@ -2893,6 +3419,15 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 	uint32_t ctrl32 = 0;
 	uint16_t ctrl16 = 0;
 	uint8_t ext_ctrl;
+	uint8_t sar = L2CAP_SAR_UNSEGMENTED;
+	uint16_t sdu_len = 0;
+	uint16_t txseq = 0;
+	uint16_t reqseq = 0;
+	bool ack = true;
+	uint16_t seq_mod = 64;
+	uint16_t frag_len = size;
+	void *sdu_buf = NULL;
+	bool owned;
 
 	switch (cid) {
 	case 0x0001:
@@ -2959,7 +3494,10 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 						frame.psm, mode2str(frame.mode),
 						frame.mode, frame.chan);
 
-				l2cap_ctrl_ext_parse(&frame, ctrl32);
+				sar = l2cap_ctrl_ext_parse(&frame, ctrl32,
+							&sdu_len, &txseq,
+							&reqseq, &ack);
+				seq_mod = 16384;
 			} else {
 				if (!l2cap_frame_get_le16(&frame, &ctrl16))
 					return;
@@ -2972,15 +3510,44 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 						frame.psm, mode2str(frame.mode),
 						frame.mode, frame.chan);
 
-				l2cap_ctrl_parse(&frame, ctrl16);
+				sar = l2cap_ctrl_parse(&frame, ctrl16,
+							&sdu_len, &txseq,
+							&reqseq, &ack);
+				seq_mod = 64;
 			}
 
 			display_printf("\n");
 
 			chan = get_chan(&frame);
+			if (chan && ack)
+				l2cap_sdu_ack(chan, frame.in, reqseq);
 			if (chan && chan->fcs && frame.size >= 2)
 				frame.size -= 2;
 
+			frag_len = frame.size;
+
+			if (sar != L2CAP_SAR_NONE) {
+				if (!l2cap_sdu_reassemble(chan, frame.in, sar,
+								sdu_len, txseq,
+								seq_mod,
+								&frame,
+								&owned,
+								&frag_len)) {
+					if (frame.size)
+						packet_hexdump(frame.data,
+								frame.size);
+					return;
+				}
+
+				if (owned)
+					sdu_buf = (void *) frame.data;
+			}
+
+			break;
+		}
+
+		if (sar == L2CAP_SAR_NONE) {
+			free(sdu_buf);
 			break;
 		}
 
@@ -2995,10 +3562,13 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 			bnep_packet(&frame);
 			break;
 		case 0x001f:
-			att_packet(index, in, handle, cid, data, size);
-			break;
 		case 0x0027:
-			att_packet(index, in, handle, cid, data + 2, size - 2);
+			/* att_packet() reads the opcode before checking the
+			 * size
+			 */
+			if (frame.size)
+				att_packet(index, in, handle, cid, frame.data,
+								frame.size);
 			break;
 		case 0x0017:
 		case 0x001B:
@@ -3012,11 +3582,13 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 					(frame.mode == L2CAP_MODE_ERTM &&
 					obex_psm_detect(&frame)))
 				obex_packet(&frame, l2cap_chan_key(index, in,
-								handle, cid));
+							handle, cid), frag_len);
 			else
 				packet_hexdump(frame.data, frame.size);
 			break;
 		}
+
+		free(sdu_buf);
 		break;
 	}
 }
