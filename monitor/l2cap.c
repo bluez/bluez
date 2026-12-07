@@ -114,12 +114,17 @@ struct l2cap_sdu_fragment {
  * relative to the most advanced TxSeq received (high/high_pos). seen is
  * a bitmap, indexed by TxSeq, of the frames received within the last
  * seq_mod positions, used to detect retransmitted duplicates.
+ *
+ * In ERTM mode, next_pos is the first position not received yet, which
+ * lets upper layers reassembling a stream across SDUs put the SDUs back
+ * in stream order.
  */
 struct l2cap_sdu {
 	bool valid;
 	uint16_t seq_mod;
 	uint16_t high;
 	uint32_t high_pos;
+	uint32_t next_pos;
 	bool ack_valid;
 	bool ack_received;	/* ack received by the local host */
 	bool ack_inferred;	/* ack not seen, taken from the first TxSeq */
@@ -2051,6 +2056,8 @@ void l2cap_frame_init(struct l2cap_frame *frame, uint16_t index, bool in,
 	frame->mode    = get_mode(frame);
 	frame->seq_num = psm ? 1 : get_seq_num(frame);
 
+	frame->seq_valid = false;
+
 	packet_get_context(&frame->tv, &frame->num);
 
 	if (!in)
@@ -3134,6 +3141,19 @@ static uint32_t sdu_pos(const struct l2cap_sdu *sdu, uint16_t txseq,
 	return sdu->high_pos + m - behind;
 }
 
+/* Move the first position not received forward to pos if it is behind,
+ * then past the following positions already received.
+ */
+static void sdu_next_update(struct l2cap_sdu *sdu, uint32_t pos)
+{
+	if ((int32_t) (pos - sdu->next_pos) > 0)
+		sdu->next_pos = pos;
+
+	while ((int32_t) (sdu->high_pos - sdu->next_pos) >= 0 &&
+			sdu_seen(sdu, sdu->next_pos % sdu->seq_mod))
+		sdu->next_pos++;
+}
+
 /* Move the most advanced position forward. Positions entering the
  * window reuse the TxSeq of positions a full cycle back, which can no
  * longer be retransmitted, so forget them for duplicate detection.
@@ -3187,6 +3207,9 @@ static void sdu_advance(struct l2cap_sdu *sdu, uint16_t txseq, uint32_t pos)
 done:
 	sdu->high = txseq;
 	sdu->high_pos = pos;
+
+	/* A frame a full cycle back can't be retransmitted anymore */
+	sdu_next_update(sdu, pos - sdu->seq_mod + 1);
 }
 
 /* When a ReqSeq covers more frames since the previous one than were
@@ -3199,6 +3222,8 @@ done:
  * first one captured may still be unacknowledged, so a ReqSeq behind it
  * is expected and is told apart from an advance by being within half
  * the sequence space.
+ *
+ * Frames before ReqSeq which weren't captured never will be.
  */
 static void l2cap_sdu_ack(struct chan_data *chan, bool in, uint16_t reqseq)
 {
@@ -3225,9 +3250,16 @@ static void l2cap_sdu_ack(struct chan_data *chan, bool in, uint16_t reqseq)
 	acked = (reqseq - prev + m) % m;
 	sent = (sdu->high + 1 - prev + m) % m;
 
-	if (acked > sent && (!inferred || acked - sent < m / 2))
+	if (acked > sent) {
+		if (inferred && acked - sent >= m / 2)
+			return;
+
 		sdu_advance(sdu, (reqseq - 1 + m) % m,
 					sdu->high_pos + acked - sent);
+	}
+
+	sdu_next_update(sdu, sdu->high_pos + 1 -
+				(sdu->high + 1 - reqseq + m) % m);
 }
 
 /* A frame beginning an SDU (Start/Unsegmented) at pos means that an
@@ -3319,6 +3351,7 @@ static bool l2cap_sdu_reassemble(struct chan_data *chan, bool in,
 		/* Keep positions congruent to TxSeq, which indexes seen */
 		sdu->high = txseq;
 		sdu->high_pos = txseq;
+		sdu->next_pos = txseq;
 		pos = txseq;
 
 		/* Until a ReqSeq is seen, the first frame captured is the
@@ -3344,6 +3377,13 @@ static bool l2cap_sdu_reassemble(struct chan_data *chan, bool in,
 
 	sdu_set_seen(sdu, txseq, true);
 	sdu_drop_dead(sdu, sar, pos);
+
+	if (!streaming) {
+		sdu_next_update(sdu, sdu->next_pos);
+		frame->seq_valid = true;
+		frame->seq_pos = pos;
+		frame->seq_next = sdu->next_pos;
+	}
 
 	if (sar == L2CAP_SAR_UNSEGMENTED)
 		return true;
