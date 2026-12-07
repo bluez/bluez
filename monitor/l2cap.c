@@ -100,6 +100,10 @@ struct chan_data {
 	uint8_t  ext_ctrl;
 	uint8_t  seq_num;
 	uint16_t sdu;
+	uint8_t  fcs;
+	uint8_t  fcs_dir[2];
+	int8_t   req_fcs[2];
+	int8_t   rsp_fcs[2];
 	struct packet_latency tx_l;
 };
 
@@ -157,6 +161,15 @@ static void assign_scid(const struct l2cap_frame *frame, uint16_t scid,
 	chan_list[n].psm = psm;
 	chan_list[n].ctrlid = ctrlid;
 	chan_list[n].mode = mode;
+
+	/* FCS is used unless both directions negotiate "No FCS" */
+	chan_list[n].fcs = 1;
+	chan_list[n].fcs_dir[0] = 1;
+	chan_list[n].fcs_dir[1] = 1;
+	chan_list[n].req_fcs[0] = -1;
+	chan_list[n].req_fcs[1] = -1;
+	chan_list[n].rsp_fcs[0] = -1;
+	chan_list[n].rsp_fcs[1] = -1;
 
 	chan_list[n].seq_num = seq_num;
 }
@@ -249,6 +262,189 @@ static void assign_mode(const struct l2cap_frame *frame,
 		} else {
 			if (chan_list[i].dcid == dcid) {
 				chan_list[i].mode = mode;
+				break;
+			}
+		}
+	}
+}
+
+/* A successful Config Response doesn't need to repeat the FCS option of
+ * the Request, so keep it until the final response, per direction.
+ */
+static void assign_req_fcs(const struct l2cap_frame *frame,
+					uint8_t fcs, uint16_t dcid)
+{
+	int i;
+	int dir = frame->in ? 1 : 0;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != frame->index)
+			continue;
+
+		if (chan_list[i].handle != frame->handle)
+			continue;
+
+		if (frame->in) {
+			if (chan_list[i].scid == dcid) {
+				chan_list[i].req_fcs[dir] = fcs;
+				break;
+			}
+		} else {
+			if (chan_list[i].dcid == dcid) {
+				chan_list[i].req_fcs[dir] = fcs;
+				break;
+			}
+		}
+	}
+}
+
+/* Called with the Response frame, sent in the opposite direction of the
+ * Request.
+ */
+static void apply_req_fcs(const struct l2cap_frame *frame, uint16_t scid)
+{
+	int i;
+	int dir = frame->in ? 0 : 1;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != frame->index)
+			continue;
+
+		if (chan_list[i].handle != frame->handle)
+			continue;
+
+		if (frame->in) {
+			if (chan_list[i].scid == scid) {
+				if (chan_list[i].req_fcs[dir] >= 0)
+					chan_list[i].fcs_dir[dir] =
+						chan_list[i].req_fcs[dir];
+				chan_list[i].fcs = chan_list[i].fcs_dir[0] ||
+							chan_list[i].fcs_dir[1];
+				break;
+			}
+		} else {
+			if (chan_list[i].dcid == scid) {
+				if (chan_list[i].req_fcs[dir] >= 0)
+					chan_list[i].fcs_dir[dir] =
+						chan_list[i].req_fcs[dir];
+				chan_list[i].fcs = chan_list[i].fcs_dir[0] ||
+							chan_list[i].fcs_dir[1];
+				break;
+			}
+		}
+	}
+}
+
+static void discard_req_fcs(const struct l2cap_frame *frame, uint16_t scid)
+{
+	int i;
+	int dir = frame->in ? 0 : 1;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != frame->index)
+			continue;
+
+		if (chan_list[i].handle != frame->handle)
+			continue;
+
+		if (frame->in) {
+			if (chan_list[i].scid == scid) {
+				chan_list[i].req_fcs[dir] = -1;
+				break;
+			}
+		} else {
+			if (chan_list[i].dcid == scid) {
+				chan_list[i].req_fcs[dir] = -1;
+				break;
+			}
+		}
+	}
+}
+
+/* A Config Response option only takes effect once the final fragment
+ * reports success.
+ */
+static void assign_rsp_fcs(const struct l2cap_frame *frame,
+					uint8_t fcs, uint16_t dcid)
+{
+	int i;
+	int dir = frame->in ? 0 : 1;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != frame->index)
+			continue;
+
+		if (chan_list[i].handle != frame->handle)
+			continue;
+
+		if (frame->in) {
+			if (chan_list[i].scid == dcid) {
+				chan_list[i].rsp_fcs[dir] = fcs;
+				break;
+			}
+		} else {
+			if (chan_list[i].dcid == dcid) {
+				chan_list[i].rsp_fcs[dir] = fcs;
+				break;
+			}
+		}
+	}
+}
+
+static void apply_rsp_fcs(const struct l2cap_frame *frame, uint16_t scid)
+{
+	int i;
+	int dir = frame->in ? 0 : 1;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != frame->index)
+			continue;
+
+		if (chan_list[i].handle != frame->handle)
+			continue;
+
+		if (frame->in) {
+			if (chan_list[i].scid == scid) {
+				if (chan_list[i].rsp_fcs[dir] >= 0)
+					chan_list[i].fcs_dir[dir] =
+						chan_list[i].rsp_fcs[dir];
+				chan_list[i].fcs = chan_list[i].fcs_dir[0] ||
+							chan_list[i].fcs_dir[1];
+				break;
+			}
+		} else {
+			if (chan_list[i].dcid == scid) {
+				if (chan_list[i].rsp_fcs[dir] >= 0)
+					chan_list[i].fcs_dir[dir] =
+						chan_list[i].rsp_fcs[dir];
+				chan_list[i].fcs = chan_list[i].fcs_dir[0] ||
+							chan_list[i].fcs_dir[1];
+				break;
+			}
+		}
+	}
+}
+
+static void discard_rsp_fcs(const struct l2cap_frame *frame, uint16_t scid)
+{
+	int i;
+	int dir = frame->in ? 0 : 1;
+
+	for (i = 0; i < MAX_CHAN; i++) {
+		if (chan_list[i].index != frame->index)
+			continue;
+
+		if (chan_list[i].handle != frame->handle)
+			continue;
+
+		if (frame->in) {
+			if (chan_list[i].scid == scid) {
+				chan_list[i].rsp_fcs[dir] = -1;
+				break;
+			}
+		} else {
+			if (chan_list[i].dcid == scid) {
+				chan_list[i].rsp_fcs[dir] = -1;
 				break;
 			}
 		}
@@ -797,7 +993,8 @@ static void print_unknown_options(const struct l2cap_frame *source,
 }
 
 static void print_config_options(const struct l2cap_frame *frame,
-				uint8_t offset, uint16_t cid, bool response)
+				uint8_t offset, uint16_t cid, bool response,
+				bool success)
 {
 	const uint8_t *data = frame->data + offset;
 	uint16_t size = frame->size - offset;
@@ -882,6 +1079,14 @@ static void print_config_options(const struct l2cap_frame *frame,
 					get_le16(data + consumed + 9));
 			break;
 		case 0x05:
+			if (response) {
+				if (success)
+					assign_rsp_fcs(frame,
+							data[consumed + 2],
+									cid);
+			} else
+				assign_req_fcs(frame, data[consumed + 2], cid);
+
 			switch (data[consumed + 2]) {
 			case 0x00:
 				str = "No FCS";
@@ -1178,20 +1383,43 @@ static void sig_config_req(const struct l2cap_frame *frame)
 
 	print_cid("Destination", pdu->dcid);
 	print_config_flags(pdu->flags);
-	print_config_options(frame, 4, le16_to_cpu(pdu->dcid), false);
+	print_config_options(frame, 4, le16_to_cpu(pdu->dcid), false, false);
 }
 
 static void sig_config_rsp(const struct l2cap_frame *frame)
 {
 	const struct bt_l2cap_pdu_config_rsp *pdu = frame->data;
+	bool final = !(le16_to_cpu(pdu->flags) & 0x0001);
+	uint16_t result = le16_to_cpu(pdu->result);
+	bool success = result == 0x0000;
 
 	print_cid("Source", pdu->scid);
 	print_config_flags(pdu->flags);
 	print_config_result(pdu->result);
-	if (pdu->result == 0x0003)
+	if (result == 0x0003) {
+		if (final) {
+			discard_req_fcs(frame, le16_to_cpu(pdu->scid));
+			discard_rsp_fcs(frame, le16_to_cpu(pdu->scid));
+		}
 		print_unknown_options(frame, 6);
-	else
-		print_config_options(frame, 6, le16_to_cpu(pdu->scid), true);
+	} else {
+		print_config_options(frame, 6, le16_to_cpu(pdu->scid), true,
+								success);
+
+		/* Pending (0x0004) isn't final */
+		if (final) {
+			if (success) {
+				apply_req_fcs(frame, le16_to_cpu(pdu->scid));
+				apply_rsp_fcs(frame, le16_to_cpu(pdu->scid));
+
+				discard_req_fcs(frame, le16_to_cpu(pdu->scid));
+				discard_rsp_fcs(frame, le16_to_cpu(pdu->scid));
+			} else if (result != 0x0004) {
+				discard_req_fcs(frame, le16_to_cpu(pdu->scid));
+				discard_rsp_fcs(frame, le16_to_cpu(pdu->scid));
+			}
+		}
+	}
 }
 
 static void sig_disconn_req(const struct l2cap_frame *frame)
@@ -2740,6 +2968,11 @@ void l2cap_frame(uint16_t index, bool in, uint16_t handle, uint16_t cid,
 			}
 
 			display_printf("\n");
+
+			chan = get_chan(&frame);
+			if (chan && chan->fcs && frame.size >= 2)
+				frame.size -= 2;
+
 			break;
 		}
 
