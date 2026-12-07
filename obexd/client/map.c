@@ -1534,8 +1534,6 @@ static GObexApparam *parse_filter_type(GObexApparam *apparam,
 			types |= 0x04; /* email */
 		else if (!g_ascii_strcasecmp(string, "mms"))
 			types |= 0x08; /* mms */
-		else
-			return NULL;
 
 		dbus_message_iter_next(&array);
 	}
