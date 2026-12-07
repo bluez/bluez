@@ -387,23 +387,47 @@ static inline bool mcc_frame(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 }
 
 /* PDUs split across UIH frames, reassembled per DLCI as two connections
- * can use the same server channel.
+ * can use the same server channel. parse decodes the complete PDUs at the
+ * start of the buffer, e.g. obex_buf_parse().
  */
 #define MAX_DLCI_BUF 64
+
+/* Over an ERTM channel, data of a UIH frame carried by an SDU following
+ * one not received yet, kept sorted by stream position until it can be
+ * appended in stream order.
+ */
+#define MAX_DLCI_HELD 64
+
+struct dlci_held_data {
+	struct dlci_held_data *next;
+	uint32_t pos;
+	uint16_t len;
+	uint8_t data[];
+};
+
+struct dlci_buf_data;
+
+typedef void (*dlci_buf_parse_func_t)(struct dlci_buf_data *frag,
+					const struct l2cap_frame *frame,
+					uint32_t cur);
 
 struct dlci_buf_data {
 	uint16_t index;
 	uint16_t handle;
 	uint8_t dlci;
 	bool in;
+	dlci_buf_parse_func_t parse;
 	uint8_t *buf;
 	uint32_t len;
+	struct dlci_held_data *held;
+	unsigned int held_count;
 };
 
 static struct dlci_buf_data dlci_buf_list[MAX_DLCI_BUF];
 
 static struct dlci_buf_data *dlci_buf_get(uint16_t index, uint16_t handle,
-						uint8_t dlci, bool in)
+					uint8_t dlci, bool in,
+					dlci_buf_parse_func_t parse)
 {
 	int i, n = -1;
 
@@ -428,17 +452,34 @@ static struct dlci_buf_data *dlci_buf_get(uint16_t index, uint16_t handle,
 	dlci_buf_list[n].handle = handle;
 	dlci_buf_list[n].dlci = dlci;
 	dlci_buf_list[n].in = in;
+	dlci_buf_list[n].parse = parse;
 	dlci_buf_list[n].buf = NULL;
 	dlci_buf_list[n].len = 0;
+	dlci_buf_list[n].held = NULL;
+	dlci_buf_list[n].held_count = 0;
 
 	return &dlci_buf_list[n];
 }
 
-static void dlci_buf_reset(struct dlci_buf_data *frag)
+static void dlci_buf_clear(struct dlci_buf_data *frag)
 {
 	free(frag->buf);
 	frag->buf = NULL;
 	frag->len = 0;
+}
+
+static void dlci_buf_reset(struct dlci_buf_data *frag)
+{
+	struct dlci_held_data *held;
+
+	dlci_buf_clear(frag);
+
+	while ((held = frag->held)) {
+		frag->held = held->next;
+		free(held);
+	}
+
+	frag->held_count = 0;
 }
 
 /* Multiplexer initiator, from the SABM on DLCI 0 */
@@ -561,6 +602,166 @@ static uint16_t dlci_buf_new(uint32_t pos, uint16_t len, uint32_t cur)
 	return pos + len - cur;
 }
 
+static bool seq_before(uint32_t a, uint32_t b)
+{
+	return (int32_t) (a - b) < 0;
+}
+
+static bool dlci_buf_append(struct dlci_buf_data *frag, const void *data,
+								uint16_t len)
+{
+	uint8_t *buf;
+
+	buf = realloc(frag->buf, frag->len + len);
+	if (!buf)
+		return false;
+
+	memcpy(buf + frag->len, data, len);
+	frag->buf = buf;
+	frag->len += len;
+
+	return true;
+}
+
+/* Data at the same position, from the same SDU, stays in frame order */
+static bool dlci_buf_hold(struct dlci_buf_data *frag, uint32_t pos,
+					const void *data, uint16_t len)
+{
+	struct dlci_held_data *held, **p;
+
+	held = malloc(sizeof(*held) + len);
+	if (!held)
+		return false;
+
+	held->pos = pos;
+	held->len = len;
+	memcpy(held->data, data, len);
+
+	for (p = &frag->held; *p && !seq_before(pos, (*p)->pos);
+							p = &(*p)->next)
+		;
+
+	held->next = *p;
+	*p = held;
+	frag->held_count++;
+
+	return true;
+}
+
+/* Append the held data now in stream order, i.e. before the first
+ * position not received, or all of it once too much is held. Returns
+ * the number of frames appended, or -1 if the data was dropped.
+ */
+static int dlci_buf_release(struct dlci_buf_data *frag, uint32_t next)
+{
+	struct dlci_held_data *held;
+	bool all = frag->held_count > MAX_DLCI_HELD;
+	int count = 0;
+
+	while ((held = frag->held) && (all || seq_before(held->pos, next))) {
+		frag->held = held->next;
+		frag->held_count--;
+
+		if (!dlci_buf_append(frag, held->data, held->len)) {
+			free(held);
+			dlci_buf_reset(frag);
+			return -1;
+		}
+
+		free(held);
+		count++;
+	}
+
+	return count;
+}
+
+/* Decode the complete PDUs at the start of the reassembly buffer, the
+ * first cur bytes having already been shown with earlier frames.
+ */
+static void obex_buf_parse(struct dlci_buf_data *frag,
+				const struct l2cap_frame *frame, uint32_t cur)
+{
+	uint32_t pos = 0;
+
+	while (frag->len - pos >= 3) {
+		struct l2cap_frame pdu_frame = *frame;
+		uint16_t pdu_len = get_be16(frag->buf + pos + 1);
+
+		if (pdu_len < 3) {
+			/* Let obex_packet() report the invalid length */
+			uint32_t remaining = frag->len - pos;
+
+			if (remaining > UINT16_MAX)
+				remaining = UINT16_MAX;
+
+			pdu_frame.data = frag->buf + pos;
+			pdu_frame.size = remaining;
+			obex_packet(&pdu_frame, frag->dlci,
+					dlci_buf_new(pos, remaining, cur));
+			pos += remaining;
+			break;
+		}
+
+		if (frag->len - pos < pdu_len)
+			break;
+
+		pdu_frame.data = frag->buf + pos;
+		pdu_frame.size = pdu_len;
+		obex_packet(&pdu_frame, frag->dlci,
+					dlci_buf_new(pos, pdu_len, cur));
+
+		pos += pdu_len;
+	}
+
+	if (pos == frag->len) {
+		dlci_buf_clear(frag);
+		return;
+	}
+
+	if (cur < pos)
+		cur = pos;
+
+	if (frag->len > cur)
+		packet_hexdump(frag->buf + cur, frag->len - cur);
+
+	if (pos) {
+		memmove(frag->buf, frag->buf + pos, frag->len - pos);
+		frag->len -= pos;
+	}
+}
+
+/* Decode the data held for other DLCIs which the SDU in frame put back
+ * in stream order, by filling a gap or by being received after a lost
+ * frame was acknowledged.
+ */
+static void dlci_buf_flush(const struct l2cap_frame *frame)
+{
+	int i;
+
+	if (!frame->seq_valid)
+		return;
+
+	for (i = 0; i < MAX_DLCI_BUF; i++) {
+		struct dlci_buf_data *frag = &dlci_buf_list[i];
+
+		if (!frag->dlci || !frag->held ||
+				frag->index != frame->index ||
+				frag->handle != frame->handle ||
+				frag->in != frame->in ||
+				!seq_before(frag->held->pos, frame->seq_next))
+			continue;
+
+		if (dlci_buf_release(frag, frame->seq_next) < 0)
+			continue;
+
+		print_indent(6, COLOR_WHITE, "RFCOMM: ", "Reordered data",
+					COLOR_OFF, " dlci 0x%2.2x", frag->dlci);
+
+		/* All the data was shown with its frame */
+		frag->parse(frag, frame, frag->len);
+	}
+}
+
 static bool uih_frame(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 {
 	uint8_t credits;
@@ -569,8 +770,8 @@ static bool uih_frame(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 	uint8_t channel = RFCOMM_GET_CHANNEL(hdr->address);
 	uint8_t dlci = RFCOMM_GET_DLCI(hdr->address);
 	struct dlci_buf_data *frag;
-	uint8_t *buf;
-	uint32_t pos, cur;
+	uint32_t cur;
+	int count;
 
 	if (!channel)
 		return mcc_frame(rfcomm_frame, indent);
@@ -594,70 +795,53 @@ static bool uih_frame(struct rfcomm_frame *rfcomm_frame, uint8_t indent)
 		return true;
 	}
 
-	frag = dlci_buf_get(frame->index, frame->handle, dlci, frame->in);
+	frag = dlci_buf_get(frame->index, frame->handle, dlci, frame->in,
+							obex_buf_parse);
 	if (!frag) {
 		obex_packet(frame, dlci, frame->size);
 		return true;
 	}
 
-	buf = realloc(frag->buf, frag->len + frame->size);
-	if (!buf) {
+	/* Bytes before cur were already shown with earlier frames */
+	cur = frag->len;
+
+	if (!frame->seq_valid) {
+		if (!dlci_buf_append(frag, frame->data, frame->size)) {
+			dlci_buf_reset(frag);
+			obex_packet(frame, dlci, frame->size);
+			return true;
+		}
+
+		frag->parse(frag, frame, cur);
+		return true;
+	}
+
+	/* ERTM retransmissions may deliver SDUs out of stream order */
+	if (!dlci_buf_hold(frag, frame->seq_pos, frame->data, frame->size)) {
 		dlci_buf_reset(frag);
 		obex_packet(frame, dlci, frame->size);
 		return true;
 	}
 
-	memcpy(buf + frag->len, frame->data, frame->size);
-	frag->buf = buf;
-	cur = frag->len;
-	frag->len += frame->size;
-
-	/* Bytes before cur were already shown with earlier frames */
-	pos = 0;
-
-	while (frag->len - pos >= 3) {
-		struct l2cap_frame pdu_frame = *frame;
-		uint16_t pdu_len = get_be16(frag->buf + pos + 1);
-
-		if (pdu_len < 3) {
-			/* Let obex_packet() report the invalid length */
-			uint32_t remaining = frag->len - pos;
-
-			if (remaining > UINT16_MAX)
-				remaining = UINT16_MAX;
-
-			pdu_frame.data = frag->buf + pos;
-			pdu_frame.size = remaining;
-			obex_packet(&pdu_frame, dlci,
-					dlci_buf_new(pos, remaining, cur));
-			pos += remaining;
-			break;
-		}
-
-		if (frag->len - pos < pdu_len)
-			break;
-
-		pdu_frame.data = frag->buf + pos;
-		pdu_frame.size = pdu_len;
-		obex_packet(&pdu_frame, dlci,
-					dlci_buf_new(pos, pdu_len, cur));
-
-		pos += pdu_len;
+	if (!seq_before(frame->seq_pos, frame->seq_next) &&
+					frag->held_count <= MAX_DLCI_HELD) {
+		print_field("%*cHeld until previous frames are received",
+								indent, ' ');
+		packet_hexdump(frame->data, frame->size);
+		return true;
 	}
 
-	if (pos == frag->len) {
-		dlci_buf_reset(frag);
-	} else {
-		if (pos > cur)
-			packet_hexdump(frag->buf + pos, frag->len - pos);
-		else
-			packet_hexdump(frame->data, frame->size);
+	count = dlci_buf_release(frag, frame->seq_next);
+	if (count < 0)
+		return true;
 
-		if (pos) {
-			memmove(frag->buf, frag->buf + pos, frag->len - pos);
-			frag->len -= pos;
-		}
+	/* Data held from earlier frames was already shown */
+	if (count > 1) {
+		packet_hexdump(frame->data, frame->size);
+		cur = frag->len;
 	}
+
+	frag->parse(frag, frame, cur);
 
 	return true;
 }
@@ -812,4 +996,6 @@ void rfcomm_packet(const struct l2cap_frame *frame)
 	while (rfcomm.size)
 		l2cap_frame_pull(&rfcomm, &rfcomm,
 					rfcomm_frame_packet(&rfcomm));
+
+	dlci_buf_flush(frame);
 }
