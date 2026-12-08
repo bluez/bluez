@@ -885,7 +885,7 @@ static void do_listen(void (*handler)(int sk))
 				goto error;
 			}
 
-			len = read(sk, buf, buffer_size);
+			len = read(nsk, buf, buffer_size);
 			if (len < 0)
 				syslog(LOG_ERR, "Initial read error: %s (%d)",
 							strerror(errno), errno);
