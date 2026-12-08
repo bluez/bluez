@@ -75,6 +75,9 @@ struct btd_profile {
 
 	int (*accept) (struct btd_service *service);
 
+	/* Called when the LE connection parameters of the device change */
+	void (*conn_params_changed) (struct btd_service *service);
+
 	int (*adapter_probe) (struct btd_profile *p,
 						struct btd_adapter *adapter);
 	void (*adapter_remove) (struct btd_profile *p,

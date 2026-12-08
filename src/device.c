@@ -8544,8 +8544,26 @@ void device_set_le_conn_params(struct btd_device *device, uint32_t interval,
 				uint16_t latency, uint16_t supv_timeout,
 				uint16_t subrate)
 {
+	GSList *l;
+
 	btd_bearer_conn_params(device->le, interval, latency, supv_timeout,
 								subrate);
+
+	for (l = device->services; l; l = l->next) {
+		struct btd_service *service = l->data;
+		struct btd_profile *profile = btd_service_get_profile(service);
+
+		if (profile && profile->conn_params_changed)
+			profile->conn_params_changed(service);
+	}
+}
+
+bool btd_device_get_conn_params(struct btd_device *device, uint32_t *interval,
+				uint16_t *latency, uint16_t *supv_timeout,
+				uint16_t *subrate)
+{
+	return btd_bearer_get_conn_params(device->le, interval, latency,
+						supv_timeout, subrate);
 }
 
 void btd_device_foreach_service_data(struct btd_device *dev, bt_ad_func_t func,
