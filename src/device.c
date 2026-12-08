@@ -351,6 +351,19 @@ bool btd_device_is_initiator(struct btd_device *dev)
 	return dev->att_io ? true : false;
 }
 
+static bool reverse_discovery_allowed(struct btd_device *dev,
+						uint8_t bdaddr_type)
+{
+	switch (btd_opts.reverse_discovery) {
+	case REVERSE_DISCOVERY_ALWAYS:
+		return true;
+	case REVERSE_DISCOVERY_PAIRED:
+		return device_is_paired(dev, bdaddr_type);
+	default:
+		return false;
+	}
+}
+
 static GSList *find_service_with_profile(GSList *list, struct btd_profile *p)
 {
 	GSList *l;
@@ -6483,7 +6496,8 @@ static void gatt_client_init(struct btd_device *device)
 
 	gatt_client_cleanup(device);
 
-	if (!btd_device_is_initiator(device) && !btd_opts.reverse_discovery) {
+	if (!btd_device_is_initiator(device) &&
+	    !reverse_discovery_allowed(device, device->bdaddr_type)) {
 		DBG("Reverse service discovery disabled: skipping GATT client");
 		return;
 	}
@@ -6981,6 +6995,12 @@ static int device_browse_gatt(struct btd_device *device, DBusMessage *msg)
 	req = browse_request_new(device, BROWSE_GATT, msg);
 	if (!req)
 		return -EBUSY;
+
+	/* Connected without a client, as reverse discovery waited for the
+	 * device to be paired: start it on the existing link.
+	 */
+	if (!device->client && device->att)
+		gatt_client_init(device);
 
 	if (device->client) {
 		/*
@@ -7612,6 +7632,14 @@ void device_bonding_complete(struct btd_device *device, uint8_t bdaddr_type,
 					(bdaddr_type == BDADDR_BREDR))
 		bonding = NULL;
 
+	/* Services are cached, so no discovery will start the GATT client:
+	 * start it now that we're paired.
+	 */
+	if (bdaddr_type != BDADDR_BREDR && state->svc_resolved &&
+				device->att && !device->client &&
+				reverse_discovery_allowed(device, bdaddr_type))
+		gatt_client_init(device);
+
 	/* If services are already resolved just reply to the pairing
 	 * request
 	 */
@@ -7651,7 +7679,7 @@ void device_bonding_complete(struct btd_device *device, uint8_t bdaddr_type,
 	} else if (!state->svc_resolved && !state->browse &&
 			!state->discov_timer &&
 			(state->connected || !other->connected) &&
-			btd_opts.reverse_discovery) {
+			reverse_discovery_allowed(device, bdaddr_type)) {
 		/* If we are not initiators and there is no currently
 		 * active discovery or discovery timer, set discovery
 		 * timer on the bearer that was bonded. Skip it if it is
@@ -7698,9 +7726,13 @@ unsigned int device_wait_for_svc_complete(struct btd_device *dev,
 
 	dev->svc_callbacks = g_slist_prepend(dev->svc_callbacks, cb);
 
-	if (state->svc_resolved || !btd_opts.reverse_discovery)
+	/* A browse in progress resolves the services whatever the reverse
+	 * discovery policy: the policy only keeps one from being started.
+	 */
+	if (state->svc_resolved || (!state->browse &&
+				!reverse_discovery_allowed(dev, BDADDR_BREDR)))
 		cb->idle_id = g_idle_add(svc_idle_cb, cb);
-	else {
+	else if (!state->browse) {
 		if (dev->bredr_state.discov_timer > 0)
 			timeout_remove(dev->bredr_state.discov_timer);
 
