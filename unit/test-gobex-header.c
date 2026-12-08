@@ -27,6 +27,9 @@ static uint8_t hdr_name_ascii[] = { G_OBEX_HDR_NAME, 0x00, 0x0b,
 static uint8_t hdr_name_umlaut[] = { G_OBEX_HDR_NAME, 0x00, 0x0b,
 				0x00, 0xe5, 0x00, 0xe4, 0x00, 0xf6,
 				0x00, 0x00 };
+static uint8_t hdr_name_non_bmp[] = { G_OBEX_HDR_NAME, 0x00, 0x09,
+				0xd8, 0x3d, 0xde, 0x00,
+				0x00, 0x00 };
 static uint8_t hdr_body[] = { G_OBEX_HDR_BODY, 0x00, 0x07, 1, 2, 3, 4 };
 static uint8_t hdr_actionid[] = { G_OBEX_HDR_ACTION, 0xab };
 
@@ -90,6 +93,26 @@ static void test_header_name_umlaut(void)
 	len = g_obex_header_encode(header, buf, sizeof(buf));
 
 	assert_memequal(hdr_name_umlaut, sizeof(hdr_name_umlaut), buf, len);
+
+	g_obex_header_free(header);
+}
+
+static void test_header_name_non_bmp(void)
+{
+	GObexHeader *header;
+	uint8_t buf[1024];
+	size_t len;
+
+	/* U+1F600 is encoded as a UTF-16 surrogate pair */
+	header = g_obex_header_new_unicode(G_OBEX_HDR_NAME, "\xf0\x9f\x98\x80");
+
+	g_assert(header != NULL);
+	g_assert_cmpuint(g_obex_header_get_length(header), ==,
+						sizeof(hdr_name_non_bmp));
+
+	len = g_obex_header_encode(header, buf, sizeof(buf));
+
+	assert_memequal(hdr_name_non_bmp, sizeof(hdr_name_non_bmp), buf, len);
 
 	g_obex_header_free(header);
 }
@@ -552,6 +575,8 @@ int main(int argc, char *argv[])
 						test_header_name_ascii);
 	g_test_add_func("/gobex/test_header_name_umlaut",
 						test_header_name_umlaut);
+	g_test_add_func("/gobex/test_header_name_non_bmp",
+						test_header_name_non_bmp);
 	g_test_add_func("/gobex/test_header_bytes", test_header_bytes);
 	g_test_add_func("/gobex/test_header_uint8", test_header_uint8);
 	g_test_add_func("/gobex/test_header_uint32", test_header_uint32);
