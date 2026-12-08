@@ -5068,6 +5068,91 @@ static void test_usr_scc_disable_link(void)
 			&cfg_disable_link, SCC_DISABLE_LINK);
 }
 
+static void state_disable_cis(struct bt_bap_stream *stream,
+					uint8_t old_state, uint8_t new_state,
+					void *user_data)
+{
+	struct test_data *data = user_data;
+	char buf;
+	int fds[2];
+	int err;
+
+	if (bt_bap_stream_get_dir(stream) != BT_BAP_SOURCE) {
+		/* Once both ASEs are streaming the CIS is established */
+		if (new_state == BT_BAP_STREAM_STATE_STREAMING) {
+			g_assert(bt_bap_stream_io_connecting(stream,
+						data->fds[0][0]) == 0);
+			g_assert(bt_bap_stream_set_io(stream,
+							data->fds[0][0]));
+		}
+		return;
+	}
+
+	switch (new_state) {
+	case BT_BAP_STREAM_STATE_ENABLING:
+		err = socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0,
+									fds);
+		g_assert(err == 0);
+		g_assert(bt_bap_stream_io_connecting(stream, fds[0]) == 0);
+		data->fds[0][0] = fds[0];
+		data->fds[0][1] = fds[1];
+		break;
+	case BT_BAP_STREAM_STATE_DISABLING:
+		/* The CIS shall remain until Receiver Stop Ready */
+		err = recv(data->fds[0][1], &buf, 1, MSG_DONTWAIT | MSG_PEEK);
+		g_assert(err < 0 && errno == EAGAIN);
+		break;
+	case BT_BAP_STREAM_STATE_QOS:
+		if (old_state != BT_BAP_STREAM_STATE_DISABLING)
+			return;
+
+		/* Receiver Stop Ready completed, the CIS can be terminated */
+		err = recv(data->fds[0][1], &buf, 1, MSG_DONTWAIT | MSG_PEEK);
+		g_assert(err == 0);
+		break;
+	}
+}
+
+static struct test_config cfg_disable_cis = {
+	.cc = LC3_CONFIG_16_2,
+	.qos = LC3_QOS_16_2_1,
+	.snk = true,
+	.src = true,
+	.state_func = state_disable_cis,
+};
+
+/* Sink and Source ASE configured for the same CIS and both streaming are
+ * disabled together. The Sink ASE goes to QoS Configured and the Source ASE
+ * to Disabling, and the CIS has to be kept until Receiver Stop Ready.
+ */
+#define SCC_DISABLE_CIS \
+	DISC_SRC_ASE_LC3, \
+	SCC_SNK(LC3_CONFIG_16_2_DATA), \
+	SCC_SRC(LC3_CONFIG_16_2_DATA), \
+	QOS_SNK(QOS_16_2_1_DATA), \
+	QOS_SRC(QOS_16_2_1_DATA), \
+	SRC_ENABLE, \
+	SRC_START, \
+	ENABLE_ASE(SNK_ID(0)), \
+	SNK_ENABLE_NOTIFY(0, 0), \
+	SNK_START_NOTIFY(0, 0), \
+	IOV_DATA(DISABLE_PDU(2), SNK_ID(0), SRC_ID(0)), \
+	IOV_DATA(0x1b, CP_HND, 0x05, 0x02, SNK_ID(0), 0x00, 0x00, \
+			SRC_ID(0), 0x00, 0x00), \
+	QOS_SNK_NOTIFY(0, 0, QOS_16_2_1_DATA), \
+	SRC_DISABLE_NOTIFY(0, 0), \
+	IOV_DATA(0x52, CP_HND, 0x06, 0x01, SRC_ID(0)), \
+	ASE_CP_RSP(0x06, SRC_ID(0), 0x00, 0x00), \
+	QOS_SRC_NOTIFY(0, 0, QOS_16_2_1_DATA)
+
+static void test_usr_scc_disable_cis(void)
+{
+	define_test("BAP/USR/SCC/BLUEZ-6 [USR Disable both ASEs of a shared "
+			"CIS]",
+			test_setup_server, test_server_state,
+			&cfg_disable_cis, SCC_DISABLE_CIS);
+}
+
 static struct test_config str_snk_ac2_8_1_1 = {
 	.cc = LC3_CONFIG_8_1_AC(1),
 	.qos = LC3_QOS_8_1_1_AC(1),
@@ -7933,6 +8018,7 @@ static void test_scc(void)
 	test_usr_scc_release_cis();
 	test_usr_scc_switch_cis();
 	test_usr_scc_disable_link();
+	test_usr_scc_disable_cis();
 	test_scc_metadata();
 	test_str_1_1_1_lc3();
 }
