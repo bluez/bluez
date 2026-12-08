@@ -4977,6 +4977,11 @@ static void probe_devices(void *user_data)
 	device_resolved_drivers(device_get_adapter(device), device);
 }
 
+static void set_addr_resolution(void *data, void *user_data)
+{
+	device_set_addr_resolution(data);
+}
+
 static bool load_bredr_defaults(struct btd_adapter *adapter,
 				struct mgmt_tlv_list *list,
 				struct btd_br_defaults *defaults)
@@ -5414,6 +5419,10 @@ free:
 	g_slist_free_full(irks, g_free);
 	load_conn_params(adapter, params);
 	g_slist_free_full(params, g_free);
+	/* After Load Connection Parameters: it frees the kernel's params
+	 * for devices not on the connect list, and the flag with them.
+	 */
+	g_slist_foreach(added_devices, set_addr_resolution, NULL);
 	load_conn_subrate(adapter, subrates);
 	queue_destroy(subrates, free);
 
@@ -9603,6 +9612,8 @@ static void new_irk_callback(uint16_t index, uint16_t length,
 	store_irk(adapter, &addr->bdaddr, addr->type, irk->val);
 
 	btd_device_set_temporary(device, false);
+
+	device_set_addr_resolution(device);
 }
 
 void btd_adapter_store_conn_param(struct btd_adapter *adapter,
