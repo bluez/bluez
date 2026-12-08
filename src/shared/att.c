@@ -1451,6 +1451,26 @@ int bt_att_get_fd(struct bt_att *att)
 	return chan->fd;
 }
 
+/* Close every channel, as on a timeout: the disconnect handlers then run from
+ * the I/O disconnect event.
+ */
+bool bt_att_shutdown(struct bt_att *att)
+{
+	const struct queue_entry *entry;
+
+	if (!att || queue_isempty(att->chans))
+		return false;
+
+	for (entry = queue_get_entries(att->chans); entry;
+						entry = entry->next) {
+		struct bt_att_chan *chan = entry->data;
+
+		io_shutdown(chan->io);
+	}
+
+	return true;
+}
+
 int bt_att_get_channels(struct bt_att *att)
 {
 	if (!att)
