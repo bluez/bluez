@@ -4225,6 +4225,57 @@ struct gatt_db *btd_gatt_database_get_db(struct btd_gatt_database *database)
 	return database->db;
 }
 
+struct ccc_restore_data {
+	struct btd_gatt_database *database;
+	struct bt_att *att;
+};
+
+static void restore_external_ccc(void *data, void *user_data)
+{
+	struct ccc_state *ccc = data;
+	struct ccc_restore_data *restore = user_data;
+	struct ccc_cb_data *ccc_cb;
+	struct external_chrc *chrc;
+	struct gatt_db_attribute *attrib;
+	struct pending_op *op;
+	DBusMessageIter iter;
+
+	if (!ccc->value)
+		return;
+
+	ccc_cb = queue_find(restore->database->ccc_callbacks,
+				ccc_cb_match_handle, UINT_TO_PTR(ccc->handle));
+	if (!ccc_cb || ccc_cb->callback != ccc_write_cb)
+		return;
+
+	/*
+	 * Notifications through StartNotify go to every device with the CCC
+	 * set and keep working, but the IO from AcquireNotify belonged to the
+	 * previous ATT bearer and was closed with it.
+	 */
+	chrc = ccc_cb->user_data;
+	if (!g_dbus_proxy_get_property(chrc->proxy, "NotifyAcquired", &iter))
+		return;
+
+	/* The closed IO was still counted, ccc_write_cb() counts the new one */
+	if (chrc->ntfy_cnt)
+		__sync_sub_and_fetch(&chrc->ntfy_cnt, 1);
+
+	attrib = gatt_db_get_attribute(restore->database->db, ccc->handle);
+	if (!attrib)
+		return;
+
+	op = pending_ccc_new(restore->att, attrib, ccc->value,
+					bt_att_get_link_type(restore->att));
+	if (!op)
+		return;
+
+	DBG("Restoring CCC 0x%04x value 0x%04x", ccc->handle, ccc->value);
+
+	if (ccc_cb->callback(op, ccc_cb->user_data))
+		pending_op_free(op);
+}
+
 void btd_gatt_database_server_connected(struct btd_gatt_database *database,
 						struct bt_gatt_server *server)
 {
@@ -4239,7 +4290,23 @@ void btd_gatt_database_server_connected(struct btd_gatt_database *database,
 	bt_gatt_server_set_authorize(server, server_authorize, database);
 
 	state = find_device_state(database, &bdaddr, bdaddr_type);
-	if (!state || !state->pending)
+	if (!state)
+		return;
+
+	/*
+	 * A bonded client expects its CCC configuration to persist across
+	 * connections (Core spec, Vol 3, Part G, 3.3.3.3) and does not write
+	 * the same value again, so let applications acquire the notification
+	 * IO for this new bearer.
+	 */
+	if (state->ccc_states) {
+		struct ccc_restore_data restore = { database, att };
+
+		queue_foreach(state->ccc_states, restore_external_ccc,
+								&restore);
+	}
+
+	if (!state->pending)
 		return;
 
 	send_notification_to_device(state, state->pending);
