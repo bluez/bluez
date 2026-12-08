@@ -1704,7 +1704,6 @@ static void device_set_wake_allowed_complete(struct btd_device *device)
 static void set_wake_allowed_complete(uint8_t status, uint16_t length,
 					 const void *param, void *user_data)
 {
-	const struct mgmt_rp_set_device_flags *rp = param;
 	struct btd_device *dev = user_data;
 
 	if (status != MGMT_STATUS_SUCCESS) {
@@ -1718,15 +1717,7 @@ static void set_wake_allowed_complete(uint8_t status, uint16_t length,
 		}
 		dev->pending_wake_allowed = FALSE;
 		dev->pending_flags = 0;
-		return;
 	}
-
-	if (length < sizeof(*rp)) {
-		error("Too small Set Device Flags complete event: %d", length);
-		return;
-	}
-
-	btd_device_flags_changed(dev, dev->supported_flags, dev->pending_flags);
 }
 
 void device_set_wake_allowed(struct btd_device *device, bool wake_allowed,
@@ -1764,21 +1755,9 @@ void device_set_wake_allowed(struct btd_device *device, bool wake_allowed,
 static void set_past_complete(uint8_t status, uint16_t length,
 					 const void *param, void *user_data)
 {
-	const struct mgmt_rp_set_device_flags *rp = param;
-	struct btd_device *dev = user_data;
-
-	if (status != MGMT_STATUS_SUCCESS) {
+	if (status != MGMT_STATUS_SUCCESS)
 		error("Set device flags return status: %s",
 					mgmt_errstr(status));
-		return;
-	}
-
-	if (length < sizeof(*rp)) {
-		error("Too small Set Device Flags complete event: %d", length);
-		return;
-	}
-
-	btd_device_flags_changed(dev, dev->supported_flags, dev->pending_flags);
 }
 
 void device_set_past_support(struct btd_device *device, bool value)
