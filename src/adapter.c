@@ -5991,22 +5991,12 @@ static void set_device_privacy_complete(uint8_t status, uint16_t length,
 					 const void *param, void *user_data)
 {
 	struct btd_device *dev = user_data;
-	const struct mgmt_rp_set_device_flags *rp = param;
 
 	if (status != MGMT_STATUS_SUCCESS) {
 		error("Set device flags return status: %s",
 					mgmt_errstr(status));
 		btd_device_set_pending_flags(dev, 0);
-		return;
 	}
-
-	if (length < sizeof(*rp)) {
-		error("Too small Set Device Flags complete event: %d", length);
-		return;
-	}
-
-	btd_device_flags_changed(dev, btd_device_get_supported_flags(dev),
-					btd_device_get_pending_flags(dev));
 }
 
 static void add_device_complete(uint8_t status, uint16_t length,
@@ -6112,10 +6102,44 @@ void adapter_auto_connect_add(struct btd_adapter *adapter,
 	adapter->connect_list = g_slist_append(adapter->connect_list, device);
 }
 
+struct set_device_flags_data {
+	struct btd_device *device;
+	uint32_t flags;
+	mgmt_request_func_t func;
+	void *user_data;
+};
+
+/* Record the flags this request sent, not the device's pending flags: a
+ * later request may be in flight already and have replaced them, and the
+ * first completion would then clear them for the later one.
+ */
+static void set_device_flags_complete(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct set_device_flags_data *data = user_data;
+	const struct mgmt_rp_set_device_flags *rp = param;
+
+	if (status == MGMT_STATUS_SUCCESS) {
+		if (length < sizeof(*rp)) {
+			error("Too small Set Device Flags complete event: %d",
+								length);
+			return;
+		}
+
+		btd_device_flags_changed(data->device,
+				btd_device_get_supported_flags(data->device),
+				data->flags);
+	}
+
+	if (data->func)
+		data->func(status, length, param, data->user_data);
+}
+
 int adapter_set_device_flags(struct btd_adapter *adapter,
 				struct btd_device *device, uint32_t flags,
 				mgmt_request_func_t func, void *user_data)
 {
+	struct set_device_flags_data *data;
 	struct mgmt_cp_set_device_flags cp;
 	uint32_t current = btd_device_get_current_flags(device);
 	uint32_t supported = btd_device_get_supported_flags(device);
@@ -6152,12 +6176,23 @@ int adapter_set_device_flags(struct btd_adapter *adapter,
 	cp.addr.type = bdaddr_type;
 	cp.current_flags = cpu_to_le32(flags);
 
-	id = mgmt_send(adapter->mgmt, MGMT_OP_SET_DEVICE_FLAGS, adapter->dev_id,
-			  sizeof(cp), &cp, func, user_data, NULL);
-	if (id != 0)
-		btd_device_set_pending_flags(device, flags);
+	data = new0(struct set_device_flags_data, 1);
+	data->device = device;
+	data->flags = flags;
+	data->func = func;
+	data->user_data = user_data;
 
-	return id == 0 ? -EBUSY : 0;
+	id = mgmt_send(adapter->mgmt, MGMT_OP_SET_DEVICE_FLAGS, adapter->dev_id,
+			  sizeof(cp), &cp, set_device_flags_complete, data,
+			  free);
+	if (id == 0) {
+		free(data);
+		return -EBUSY;
+	}
+
+	btd_device_set_pending_flags(device, flags);
+
+	return 0;
 }
 
 static void device_flags_changed_callback(uint16_t index, uint16_t length,
