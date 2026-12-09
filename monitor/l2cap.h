@@ -27,6 +27,9 @@ struct l2cap_frame {
 	uint16_t size;
 	struct timeval tv;	/* Timestamp of the carrying frame */
 	size_t num;		/* Number of the carrying frame */
+	bool seq_valid;		/* ERTM SDU, seq_pos and seq_next are set */
+	uint32_t seq_pos;	/* Stream position of the SDU */
+	uint32_t seq_next;	/* First stream position not received yet */
 };
 
 void l2cap_frame_init(struct l2cap_frame *frame, uint16_t index, bool in,
@@ -51,6 +54,9 @@ static inline void l2cap_frame_clone_size(struct l2cap_frame *frame,
 		frame->size    = size;
 		frame->tv      = source->tv;
 		frame->num     = source->num;
+		frame->seq_valid = source->seq_valid;
+		frame->seq_pos = source->seq_pos;
+		frame->seq_next = source->seq_next;
 	}
 }
 
@@ -363,5 +369,9 @@ void l2cap_packet(uint16_t index, bool in, uint16_t handle, uint8_t flags,
 					const void *data, uint16_t size);
 
 void rfcomm_packet(const struct l2cap_frame *frame);
+
+void rfcomm_remove_handle(uint16_t index, uint16_t handle);
+
+void l2cap_remove_handle(uint16_t index, uint16_t handle);
 
 void l2cap_dequeue_frame(struct timeval *delta, struct packet_conn_data *conn);
