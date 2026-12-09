@@ -1,0 +1,31 @@
+power on
+#
+#
+# Broadcast Source, audio configuration 14: stereo music on a single BIS
+# carrying both channels, with the 48_4_2 preset.
+#
+endpoint.register 00001852-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left and Front Right
+3
+# Supported Context: Media
+4
+#
+# Front Left and Front Right on BIS 1 of BIG 1
+endpoint.config /org/bluez/hci0/pac_bcast0 /local/endpoint/ep0 48_4_2
+# BIG
+1
+# BIS
+1
+# Sync factor: automatic
+a
+# Channel location: Front Left and Front Right
+3
+# Metadata: Streaming Audio Contexts, Media
+0x03 0x02 0x04 0x00
+#
+# Acquire the transport, which starts the broadcast
+transport.acquire /org/bluez/hci0/pac_bcast0/fd0

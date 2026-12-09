@@ -1,0 +1,43 @@
+#
+# Initiator of a SMONO stream, audio configuration 8(i) or 8(ii): send
+# stereo music to the acceptor while receiving mono voice from it, e.g.
+# a computer in a call with a headset or earbuds.
+#
+# Register a PAC Source endpoint for Front Left and Front Right, and a
+# PAC Sink endpoint for Front Left, both with LC3. The QoS preset can be
+# selected before pairing with endpoint.presets, e.g. for 16 kHz:
+#
+#	endpoint.presets /local/endpoint/ep0 16_2_1
+#	endpoint.presets /local/endpoint/ep1 16_2_1
+#
+power on
+endpoint.register 00002bcb-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left and Front Right
+3
+# Supported Context: same as the contexts bluetoothctl registers with
+0x0fff
+# Context
+0x0fff
+# CIG: assigned automatically
+a
+# CIS: assigned automatically
+a
+endpoint.register 00002bc9-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left
+1
+# Supported Context: same as the contexts bluetoothctl registers with
+0x0fff
+# Context
+0x0fff
+# CIG: assigned automatically
+a
+# CIS: assigned automatically
+a
