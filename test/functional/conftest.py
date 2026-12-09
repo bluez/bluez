@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import os
 import re
+import signal
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 import pytest
 
-from pytest_bluezenv import rpc, utils
+from pytest_bluezenv import rpc, utils, wait_until
 
 from .le_utils import host_setup_is_le, pair_le
 
@@ -350,3 +352,90 @@ def paired_hosts(hosts, is_le):
         test_agent_pair_bredr([host0, host1], True)
 
     return hosts
+
+
+def vm_restart_bluetoothd():
+    """
+    Restart bluetoothd, keeping its configuration, state directory and
+    log, as a daemon restart of the system would, e.g. systemctl restart
+    bluetooth.
+    """
+    pid = int(subprocess.check_output(["pidof", "-s", "bluetoothd"]))
+
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        cmd = [arg for arg in f.read().split(b"\0") if arg]
+    with open(f"/proc/{pid}/environ", "rb") as f:
+        env = dict(var.split(b"=", 1) for var in f.read().split(b"\0") if b"=" in var)
+
+    # Keep writing to the same log: the output of bluetoothd goes to the
+    # host plugin that started it, in this process
+    target = os.readlink(f"/proc/{pid}/fd/1")
+    log = next(
+        int(fd)
+        for fd in os.listdir("/proc/self/fd")
+        if os.readlink(f"/proc/self/fd/{fd}") == target
+    )
+
+    os.kill(pid, signal.SIGTERM)
+
+    def stopped():
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().split(")")[-1].split()[0] == "Z"
+        except FileNotFoundError:
+            return True
+
+    wait_until(stopped)
+
+    job = subprocess.Popen(
+        cmd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    return job.pid
+
+
+def vm_stop_bluetoothd(pid):
+    """Stop a bluetoothd started by vm_restart_bluetoothd."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+
+    def stopped():
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+
+        # Reap it if it is a child of this process
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+
+        return False
+
+    wait_until(stopped)
+
+
+@pytest.fixture
+def restart_bluetoothd():
+    """
+    Restart bluetoothd on a host, as systemctl restart bluetooth would,
+    stopping the restarted daemons once the test is done, as the host
+    plugin that started the first one does not know about them.
+    """
+    restarted = []
+
+    def restart(host):
+        restarted.append((host, host.call(vm_restart_bluetoothd)))
+
+    yield restart
+
+    for host, pid in reversed(restarted):
+        host.call(vm_stop_bluetoothd, pid)
