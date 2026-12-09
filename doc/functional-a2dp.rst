@@ -166,3 +166,39 @@ test_a2dp_reconnect_pending_disconnect
 	central failed with ``Connection refused``. Without the pause the
 	two events are rarely pending at the same time, mostly under the
 	slower timing of User Mode Linux.
+
+test_a2dp_open_collision
+------------------------
+
+:Setup: As above, except the peripheral is scripted: host1 registers
+	the A2DP Sink SDP record as an external profile
+	(``org.bluez.ProfileManager1.RegisterProfile``) and accepts the
+	AVDTP channels on an L2CAP socket, with no endpoint registered in
+	`bluetoothd`. It answers the first ``AVDTP_OPEN`` it receives only
+	after sending an ``AVDTP_OPEN`` for the same stream, and never
+	connects the transport channel itself.
+
+:Steps:
+	1. Pair and trust as above, host1 running `bluetoothctl` for its
+	   agent only.
+	2. Central: ``connect <peripheral bdaddr>``.
+	3. Wait for the central to connect the transport channel.
+
+:Expected:
+	1. ``Pairing successful`` and ``trust succeeded`` on both hosts.
+	2. The stream is configured, both sides send ``AVDTP_OPEN`` and
+	   accept the one of the other, and none connects the transport
+	   channel: the central aborts the stream after 6 seconds and the
+	   connection attempt fails.
+	3. The policy plugin of the central connects A2DP again after 2
+	   seconds, and the stream is opened.
+
+:Notes: Regression test for the A2DP Sink service of the central being
+	left connecting once the stream was aborted, as its setup had
+	completed when the remote Open was accepted: ``Connect()`` got no
+	reply until the link was lost, and then kept failing with
+	``br-connection-busy`` until ``Disconnect()`` was called.
+
+	The policy plugin only retries A2DP for devices which also have
+	AVRCP, which is why `bluetoothd` on host1 is left with its AVRCP
+	records.
