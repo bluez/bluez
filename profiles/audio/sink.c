@@ -152,6 +152,13 @@ static void stream_state_changed(struct avdtp_stream *stream,
 		}
 		sink->stream = NULL;
 		sink->cb_id = 0;
+
+		/*
+		 * The stream may be released before reaching OPEN, e.g.
+		 * if its transport channel is never connected, in which
+		 * case nothing else completes the connection.
+		 */
+		btd_service_connecting_complete(sink->service, -EAGAIN);
 		break;
 	case AVDTP_STATE_OPEN:
 		btd_service_connecting_complete(sink->service, 0);
