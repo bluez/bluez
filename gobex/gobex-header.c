@@ -404,6 +404,8 @@ gboolean g_obex_header_get_uint32(GObexHeader *header, guint32 *val)
 GObexHeader *g_obex_header_new_unicode(guint8 id, const char *str)
 {
 	GObexHeader *header;
+	gunichar2 *utf16;
+	glong utf16_len;
 	gsize len;
 
 	g_obex_debug(G_OBEX_DEBUG_HEADER, "header 0x%02x", G_OBEX_HDR_ENC(id));
@@ -417,8 +419,15 @@ GObexHeader *g_obex_header_new_unicode(guint8 id, const char *str)
 
 	len = g_utf8_strlen(str, -1);
 
+	/* Characters outside the BMP take two UTF-16 code units, so the
+	 * encoded length has to be computed the same way as on encoding.
+	 * Invalid UTF-8 is rejected later by g_obex_header_encode().
+	 */
+	utf16_len = utf8_to_utf16(&utf16, str);
+	g_free(utf16);
+
 	header->vlen = len;
-	header->hlen = len == 0 ? 3 : 3 + ((len + 1) * 2);
+	header->hlen = 3 + MAX(utf16_len, 0);
 	header->v.string = g_strdup(str);
 
 	g_obex_debug(G_OBEX_DEBUG_HEADER, "%s", header->v.string);
