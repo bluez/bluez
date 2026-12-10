@@ -143,6 +143,7 @@ struct bap_data {
 	GIOChannel *listen_io;
 	bool pa_synced;
 	unsigned int pa_timer;
+	unsigned int resync_id;
 	unsigned int io_id;
 	unsigned int cig_update_id;
 	bool services_ready;
@@ -184,6 +185,9 @@ static void bap_data_free(struct bap_data *data)
 
 	if (data->pa_timer)
 		g_source_remove(data->pa_timer);
+
+	if (data->resync_id)
+		g_source_remove(data->resync_id);
 
 	if (data->listen_io) {
 		g_io_channel_shutdown(data->listen_io, TRUE, NULL);
@@ -3527,6 +3531,28 @@ static bool link_enabled(const void *data, const void *match_data)
 			bt_bap_stream_get_io(stream));
 }
 
+static gboolean bcast_resync(gpointer user_data)
+{
+	struct bap_data *data = user_data;
+
+	data->resync_id = 0;
+
+	/* Some streams were set up again meanwhile */
+	if (!queue_isempty(data->bcast_snks))
+		return FALSE;
+
+	DBG("Broadcast lost, synchronize again");
+
+	/* Forget the BASE of the broadcast that was lost, and look for it
+	 * again, as when the Broadcast Source was first found.
+	 */
+	pa_sync_release(data);
+	bt_bap_bis_remove(data->bap);
+	pa_sync(data);
+
+	return FALSE;
+}
+
 static void bap_state_bcast_sink(struct bt_bap_stream *stream,
 				uint8_t old_state, uint8_t new_state,
 				void *user_data)
@@ -3551,6 +3577,18 @@ static void bap_state_bcast_sink(struct bt_bap_stream *stream,
 		/* Release stream if idle */
 		if (setup)
 			setup_free(setup);
+
+		/* Once every stream of a Broadcast Source found autonomously
+		 * is gone with the BIG, synchronize to it again, as it may
+		 * come back.
+		 */
+		if (old_state != BT_BAP_STREAM_STATE_STREAMING ||
+				!queue_isempty(data->bcast_snks) ||
+				data->resync_id)
+			break;
+
+		if (btd_service_get_user_data(data->service) == data)
+			data->resync_id = g_idle_add(bcast_resync, data);
 		break;
 	case BT_BAP_STREAM_STATE_CONFIG:
 		if (!setup)
