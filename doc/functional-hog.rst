@@ -270,3 +270,23 @@ test_hog_discovery
 :Notes: Checks discovery and HID traffic run at the same time, without
 	the connection to the HID device being dropped or its reports
 	lost.
+
+test_hog_idle
+-------------
+
+:Setup: As for test_hog[no-sci].
+
+:Steps:
+	1. As steps 1 to 7 of test_hog[no-sci].
+	2. Wait 10 seconds, the HID device having nothing to report.
+	3. host0: ``info <host1 bdaddr>``.
+	4. host1 notifies the same reports again.
+
+:Expected:
+	1. As for test_hog[no-sci].
+	2. ``Connected: yes``.
+	3. Each report is notified to host0, in order.
+
+:Notes: Checks an idle HID device stays connected and its reports are
+	still received once it is used again, e.g. a keyboard nobody types
+	on for a while.
