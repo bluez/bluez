@@ -10899,12 +10899,31 @@ static void read_exp_features(struct btd_adapter *adapter)
 	btd_error(adapter->dev_id, "Failed to read exp features info");
 }
 
+static bool mode_mismatch(struct btd_adapter *adapter,
+						uint32_t missing_settings)
+{
+	switch (btd_opts.mode) {
+	case BT_MODE_DUAL:
+		return missing_settings &
+				(MGMT_SETTING_LE | MGMT_SETTING_BREDR);
+	case BT_MODE_BREDR:
+		return (missing_settings & MGMT_SETTING_BREDR) ||
+			(adapter->current_settings & MGMT_SETTING_LE);
+	case BT_MODE_LE:
+		return (missing_settings & MGMT_SETTING_LE) ||
+			(adapter->current_settings & MGMT_SETTING_BREDR);
+	}
+
+	return false;
+}
+
 static void read_info_complete(uint8_t status, uint16_t length,
 					const void *param, void *user_data)
 {
 	struct btd_adapter *adapter = user_data;
 	const struct mgmt_rp_read_info *rp = param;
 	uint32_t missing_settings;
+	bool power_cycle = false;
 	int err;
 
 	DBG("index %u status 0x%02x", adapter->dev_id, status);
@@ -10973,6 +10992,17 @@ static void read_info_complete(uint8_t status, uint16_t length,
 	missing_settings = adapter->current_settings ^
 						adapter->supported_settings;
 
+	/* BR/EDR can only be switched while powered off, so if the mode
+	 * the controller was left in, e.g. by a previous instance, does not
+	 * match the configured one, power it off while switching it.
+	 */
+	if ((adapter->current_settings & MGMT_SETTING_POWERED) &&
+				mode_mismatch(adapter, missing_settings)) {
+		set_mode(adapter, MGMT_OP_SET_POWERED, 0x00);
+		adapter->current_settings &= ~MGMT_SETTING_POWERED;
+		power_cycle = true;
+	}
+
 	switch (btd_opts.mode) {
 	case BT_MODE_DUAL:
 		if (missing_settings & MGMT_SETTING_LE)
@@ -11023,6 +11053,9 @@ static void read_info_complete(uint8_t status, uint16_t length,
 	if (btd_opts.fast_conn &&
 			(missing_settings & MGMT_SETTING_FAST_CONNECTABLE))
 		set_mode(adapter, MGMT_OP_SET_FAST_CONNECTABLE, 0x01);
+
+	if (power_cycle)
+		set_mode(adapter, MGMT_OP_SET_POWERED, 0x01);
 
 	err = adapter_register(adapter);
 	if (err < 0) {
