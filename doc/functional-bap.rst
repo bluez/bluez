@@ -238,31 +238,73 @@ while it also scans for and pairs with a HoG keyboard, as in
 host0 runs `bluetoothd` with ``ExportClaimedServices = read-write`` in
 the ``[GATT]`` section, as for the HID host of **functional-hog(7)**.
 
-test_bap_unicast_hog
---------------------
+test_bap_unicast_hog[keyboard|mouse-music|voice]
+-------------------------------------------------
 
-:Setup: As above.
+:Setup: As above, with either stream:
+
+	``music``
+		``client/scripts/bap-source-lc3.bt`` on the initiator and
+		``bap-sink-lc3.bt`` on the acceptor: stereo music on two CIS.
+
+	``voice``
+		``client/scripts/bap-duplex-lc3.bt`` on both: a voice call on
+		a single bidirectional CIS, see `DUPLEX UNICAST`_.
+
+	and either HID device on host2: ``client/scripts/hog-device.bt``,
+	a keyboard, or ``hog-mouse.bt``, a mouse, see **functional-hog(7)**.
 
 :Steps:
-	1. Pair the initiator with the acceptor, and acquire both
-	   transports, as in test_bap_unicast_transport_acquire.
-	2. host2: start `bluetoothctl` with ``client/scripts/hog-device.bt``.
+	1. Pair the initiator with the acceptor, and acquire all the
+	   transports of the initiator.
+	2. host2: start `bluetoothctl` with the HID device script.
 	3. Initiator: ``scan on``, then ``pair <host2 bdaddr>`` once found,
 	   while streaming.
 	4. Initiator: ``gatt.select-attribute 2a4d`` and ``gatt.notify on``.
-	5. host2: notify the keyboard reports of test_hog[no-sci].
-	6. Initiator: ``transport.show <transport>`` for both transports.
+	5. host2: notify the reports of the keyboard, or of the mouse, see
+	   **functional-hog(7)**.
+	6. Initiator: ``transport.show <transport>`` for each transport.
 
 :Expected:
-	1. Both transports move to ``State: active``.
+	1. ``Acquire successful`` once per CIS, and all the transports move
+	   to ``State: active``.
 	2. ``Application registered`` on host2.
 	3. ``Pairing successful`` and ``ServicesResolved: yes``.
 	4. ``Notify started``.
 	5. Each report is notified to the initiator, in order.
-	6. Both transports are still ``State: active``.
+	6. All the transports are still ``State: active``.
 
 :Notes: Checks scanning, connecting a second device and HID traffic
 	run alongside an established CIS stream without disturbing it.
+
+test_bap_unicast_power_cycle
+----------------------------
+
+:Setup: As in `UNICAST`_, with the transports already created.
+
+:Steps:
+	1. Initiator: ``transport.acquire`` for both transports.
+	2. Initiator: ``power off``.
+	3. Initiator: ``power on``.
+	4. Initiator: ``transport.acquire`` for both transports again.
+
+:Expected:
+	1. Both transports move to ``State: active``.
+	2. ``Controller <initiator bdaddr> Powered: no``, the transports are
+	   removed, and ``Device <initiator bdaddr> Connected: no`` on the
+	   acceptor.
+	3. ``Powered: yes``, then the initiator connects to the acceptor on
+	   its own, as it is bonded and still advertising, and the
+	   transports are created again.
+	4. Both transports move to ``State: active``.
+
+:Notes: The acceptor, which is also connecting to the initiator it is
+	bonded with, does not act as client once reconnected, as the
+	connection is initiated by the initiator.
+
+	Turning the adapter off is done with ``power off``, i.e.
+	through the mgmt interface rather than **rfkill(8)**, as the
+	emulated controllers cannot be blocked.
 
 DUPLEX UNICAST
 ==============
