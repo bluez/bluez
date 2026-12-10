@@ -7664,6 +7664,26 @@ static struct le_big *le_big_new(struct btdev *btdev, uint8_t handle)
 	return big;
 }
 
+/* Receivers already synchronized to the periodic advertising get the
+ * BIGInfo of a new BIG with the next periodic advertising report.
+ */
+static void send_big_info(struct btdev *dev)
+{
+	int i;
+
+	for (i = 0; i < MAX_BTDEV_ENTRIES; i++) {
+		struct btdev *remote = btdev_list[i];
+		struct le_per_adv *pa;
+
+		if (!remote || remote == dev)
+			continue;
+
+		pa = queue_find(remote->le_per_adv, match_remote, dev);
+		if (pa)
+			send_pa(remote, dev, 0, pa->sync_handle);
+	}
+}
+
 static int cmd_create_big_complete(struct btdev *dev, const void *data,
 							uint8_t len)
 {
@@ -7728,8 +7748,13 @@ done:
 
 	free(pdu);
 
+	if (!evt.status)
+		send_big_info(dev);
+
 	return 0;
 }
+
+
 static int cmd_create_big_test(struct btdev *dev, const void *data, uint8_t len)
 {
 	/* TODO */
@@ -8781,6 +8806,9 @@ done:
 	le_meta_event(dev, BT_HCI_EVT_LE_BIG_COMPLETE_V2, pdu, pdu_len);
 
 	free(pdu);
+
+	if (!evt.status)
+		send_big_info(dev);
 
 	return 0;
 }
