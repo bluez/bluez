@@ -1184,15 +1184,7 @@ def secure_connections(hosts, request):
         host.call(run, [btmgmt, "sc", request.param], check=True)
 
 
-@pytest.fixture
-def set_hosts(hosts, secure_connections):
-    """
-    Initiator (host0) and two acceptors forming a coordinated set, one
-    taking the left channel (host1) and one the right (host2), paired
-    over LE.
-    """
-    host0, host1, host2 = hosts
-
+def start_set(host0, host1, host2):
     initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
     left = start_bluetoothctl(host1, "bap-sink-lc3-left.bt")
     right = start_bluetoothctl(host2, "bap-sink-lc3-right.bt")
@@ -1205,6 +1197,20 @@ def set_hosts(hosts, secure_connections):
     # discards everything before what it matches.
     left.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
     right.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+
+    return initiator, left, right
+
+
+@pytest.fixture
+def set_hosts(hosts, secure_connections):
+    """
+    Initiator (host0) and two acceptors forming a coordinated set, one
+    taking the left channel (host1) and one the right (host2), paired
+    over LE.
+    """
+    host0, host1, host2 = hosts
+
+    initiator, left, right = start_set(host0, host1, host2)
 
     # A previous test may have left everything in place, in which case
     # there is nothing to set up and the transports are used as they
@@ -1219,6 +1225,19 @@ def set_hosts(hosts, secure_connections):
     # a previous test would already be paired, connected and part of
     # the set, so none of the events waited for below would be
     # reported again
+    transports = pair_set(host0, host1, host2, initiator, left, right)
+
+    yield host0, host1, host2, initiator, left, right, transports
+
+
+def pair_set(host0, host1, host2, initiator, left, right, extra=(), failures=FAILURES):
+    """
+    Pair the members of a coordinated set, host1 and host2, from a clean
+    state, returning the transports of the PAC Sink of each member.
+
+    Each of the extra patterns given has to be matched as well, and any
+    of the failures fails the pairing.
+    """
     remove_device(initiator, host1)
     remove_device(initiator, host2)
     remove_device(left, host0)
@@ -1275,12 +1294,12 @@ def set_hosts(hosts, secure_connections):
             f"Device {host2.bdaddr.upper()} Bonded: yes",
             CONFIGURED + TRANSPORT.format(dev_addr(host1)),
             CONFIGURED + TRANSPORT.format(dev_addr(host2)),
-        ],
+        ]
+        + list(extra),
+        failures,
     )
 
-    transports = [m[0].decode("utf-8") for m in groups[-2:]]
-
-    yield host0, host1, host2, initiator, left, right, transports
+    return [m[0].decode("utf-8") for m in groups[3:5]]
 
 
 @pytest.mark.parametrize(
@@ -1309,6 +1328,50 @@ def test_bap_unicast_set_transport_acquire(set_hosts):
         [acquired, acquired]
         + [f"Transport {transport} State: active" for transport in transports],
     )
+
+
+# Printed by the auto agent of bluetoothctl on RequestAuthorization
+AGENT_AUTHORIZATION = "Request authorization"
+
+
+@pytest.mark.parametrize(
+    "secure_connections", ["on", "off"], ids=["sc", "legacy"], indirect=True
+)
+@set_host_config
+def test_bap_unicast_set_pair_no_agent(secure_connections, hosts):
+    host0, host1, host2 = hosts
+    initiator, left, right = start_set(host0, host1, host2)
+
+    # Neither the member paired by the user nor the one paired along
+    # with it calls the agent of the central
+    pair_set(
+        host0,
+        host1,
+        host2,
+        initiator,
+        left,
+        right,
+        failures=FAILURES + [rf"({AGENT_AUTHORIZATION})"],
+    )
+
+
+@pytest.mark.parametrize(
+    "secure_connections", ["on", "off"], ids=["sc", "legacy"], indirect=True
+)
+@host_config(
+    [
+        Bluetoothd(conf=BAP_CONF + "\n[CSIS]\nAutoAcceptMembers = false\n"),
+        Pexpect(),
+    ],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+)
+def test_bap_unicast_set_pair_agent(secure_connections, hosts):
+    host0, host1, host2 = hosts
+    initiator, left, right = start_set(host0, host1, host2)
+
+    # Only the member not paired by the user calls the agent
+    pair_set(host0, host1, host2, initiator, left, right, extra=[AGENT_AUTHORIZATION])
 
 
 def discover_set(source_host, source, left_host, right_host):

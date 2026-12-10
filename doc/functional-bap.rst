@@ -805,6 +805,33 @@ test_bap_unicast_set_transport_acquire
 	transports of both members have to be acquired: acquiring only
 	one leaves the group incomplete and no CIS is created at all.
 
+test_bap_unicast_set_pair_no_agent
+----------------------------------
+
+:Setup: As above, from a clean state, with Secure Connections on and
+	off.
+
+:Steps: Pair the initiator with one of the acceptors over LE.
+
+:Expected: As in test_bap_unicast_set_transport_created, without
+	``Request authorization`` on the initiator.
+
+:Notes: The other member is paired Just Works without the user
+	requesting it, so its pairing is accepted on the basis of the
+	member that was paired (``AutoAcceptMembers`` in the ``[CSIS]``
+	section of `src/main.conf`). The agent of `bluetoothctl`
+	accepts requests automatically, but still reports them.
+
+test_bap_unicast_set_pair_agent
+-------------------------------
+
+:Setup: As above, with ``AutoAcceptMembers = false`` on the initiator.
+
+:Steps: Pair the initiator with one of the acceptors over LE.
+
+:Expected: As in test_bap_unicast_set_transport_created, with
+	``Request authorization`` on the initiator for the other member.
+
 TRUE WIRELESS BROADCAST ASSISTANT
 =================================
 
