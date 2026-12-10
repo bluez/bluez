@@ -273,3 +273,5 @@ void device_remove_pending_services(struct btd_device *dev,
 
 void btd_device_sec_level_changed(struct btd_device *dev, const uint8_t *data,
 					uint16_t size);
+
+void device_set_pending_set(struct btd_device *dev, void *set);

@@ -310,6 +310,8 @@ struct btd_device {
 
 	uint8_t		sec_level;
 	uint8_t		enc_type;
+
+	struct btd_device_set *pending_set;
 };
 
 static const uint16_t uuid_list[] = {
@@ -7998,6 +8000,15 @@ int device_confirm_passkey(struct btd_device *device, uint8_t type,
 						  &device->bdaddr,
 						  type, TRUE);
 			return 0;
+		} else if (btd_set_is_bonded(device->pending_set)) {
+			/* The device is part of a bonded set, so we can
+			 * auto-accept.
+			 */
+			device->pending_set = NULL;
+			btd_adapter_confirm_reply(device->adapter,
+						  &device->bdaddr,
+						  type, TRUE);
+			return 0;
 		}
 
 		err = agent_request_authorization(auth->agent, device,
@@ -8684,4 +8695,9 @@ void btd_device_sec_level_changed(struct btd_device *dev, const uint8_t *data,
 	}
 	mgmt_tlv_list_foreach(tlv_list, parse_sec_level_tlv, dev);
 	mgmt_tlv_list_free(tlv_list);
+}
+
+void device_set_pending_set(struct btd_device *dev, void *set)
+{
+	dev->pending_set = set;
 }

@@ -296,6 +296,7 @@ static void foreach_rsi(void *data, void *user_data)
 					btd_device_get_gatt_db(device));
 	}
 
+	device_set_pending_set(set->device, set);
 	device_connect_le(set->device);
 }
 
@@ -390,4 +391,23 @@ bool btd_set_remove_device(struct btd_device_set *set,
 const char *btd_set_get_path(struct btd_device_set *set)
 {
 	return set->path;
+}
+
+bool btd_set_is_bonded(struct btd_device_set *set)
+{
+	const struct queue_entry *entry;
+
+	if (!set)
+		return false;
+
+	for (entry = queue_get_entries(set->devices); entry;
+							entry = entry->next) {
+		struct btd_device *device = entry->data;
+		uint8_t type = device_get_le_address_type(device);
+
+		if (device_is_bonded(device, type))
+			return true;
+	}
+
+	return false;
 }
