@@ -55,6 +55,10 @@
 
 #define CMDLINE_MAX (2048 * 10)
 #define EXTRA_OPT_MAX 64
+#define DAEMON_LOG_VPORT_NAME "bluetoothd.log"
+
+static bool daemon_log;
+static const char *daemon_log_path;
 
 static const char *own_binary;
 static char **test_argv;
@@ -968,6 +972,7 @@ static int start_qemu(void)
 				"console=hvc0 %s "
 				"no_hash_pointers=1 %s %s quiet ro init=%s "
 				"TESTHOME=%s TESTDBUS=%u TESTDAEMON=%u "
+				"DAEMONLOG=%u "
 				"TESTDBUSSESSION=%u XDG_RUNTIME_DIR=/run/user/0 "
 				"TESTMONITOR=%u TESTEMULATOR=%u TESTDEVS=%d "
 				"TESTAUTO=%u TESTAUDIO='%s' TESTARGS=\'%s\'",
@@ -975,6 +980,7 @@ static int start_qemu(void)
 				fscmdline,
 				noacpi,
 				initcmd, cwd, start_dbus, start_daemon,
+				daemon_log,
 				start_dbus_session,
 				start_monitor, num_emulator, num_devs,
 				run_auto, audio_server ? audio_server : "",
@@ -1021,6 +1027,15 @@ static int start_qemu(void)
 		strv_append(&argv, "socket,path=%s,id=bt%d", device_path, i);
 		strv_append(&argv, "-device");
 		strv_append(&argv, "virtconsole,chardev=bt%d,name=bt.%d", i, i);
+	}
+
+	if (daemon_log) {
+		strv_append(&argv, "-chardev");
+		strv_append(&argv, "file,id=bluetoothd-log,path=%s",
+			    daemon_log_path);
+		strv_append(&argv, "-device");
+		strv_append(&argv, "virtserialport,chardev=bluetoothd-log,"
+						"name=" DAEMON_LOG_VPORT_NAME);
 	}
 
 	if (usb_dev) {
@@ -1580,6 +1595,55 @@ static const char *daemon_table[] = {
 	NULL
 };
 
+/* Find the virtio port by name */
+static int open_vport_by_name(const char *port_name)
+{
+	/* Allow 32 bytes for the path and 256 for d_name. */
+	char name_path[32 + 256];
+	ssize_t name_len, len;
+	struct dirent *entry;
+	int name_fd;
+	DIR *dir;
+
+	dir = opendir("/sys/class/virtio-ports");
+	if (!dir)
+		return -1;
+
+	name_len = strlen(port_name);
+
+	while ((entry = readdir(dir))) {
+		if (strncmp(entry->d_name, "vport", 5))
+			continue;
+
+		snprintf(name_path, sizeof(name_path),
+			 "/sys/class/virtio-ports/%s/name", entry->d_name);
+
+		name_fd = open(name_path, O_RDONLY);
+		if (name_fd < 0)
+			continue;
+
+		len = read(name_fd, name_path, sizeof(name_path));
+		close(name_fd);
+
+		if (len < name_len)
+			continue;
+
+		if (strncmp(name_path, port_name, name_len))
+			continue;
+
+		snprintf(name_path, sizeof(name_path), "/dev/%s",
+			 entry->d_name);
+
+		closedir(dir);
+		return open(name_path, O_WRONLY);
+	}
+
+	closedir(dir);
+	errno = ENOENT;
+
+	return -1;
+}
+
 static pid_t start_bluetooth_daemon(const char *home)
 {
 	const char *daemon = NULL;
@@ -1631,6 +1695,26 @@ static pid_t start_bluetooth_daemon(const char *home)
 	}
 
 	if (pid == 0) {
+		if (daemon_log) {
+			int log_fd;
+
+			log_fd = open_vport_by_name(DAEMON_LOG_VPORT_NAME);
+			if (log_fd < 0) {
+				perror("Failed to open daemon log vport");
+				_exit(EXIT_FAILURE);
+			}
+
+			if (dup2(log_fd, STDOUT_FILENO) < 0 ||
+			    dup2(log_fd, STDERR_FILENO) < 0) {
+				perror("Failed to redirect daemon log");
+				_exit(EXIT_FAILURE);
+			}
+
+			if (log_fd != STDOUT_FILENO &&
+			    log_fd != STDERR_FILENO)
+				close(log_fd);
+		}
+
 		execve(argv[0], argv, envp);
 		exit(EXIT_SUCCESS);
 	}
@@ -2178,6 +2262,10 @@ static void run_tests(void)
 		start_daemon = true;
 	}
 
+	ptr = strstr(cmdline, "DAEMONLOG=1");
+	if (ptr)
+		daemon_log = true;
+
 	ptr = strstr(cmdline, "TESTMONITOR=1");
 	if (ptr) {
 		printf("Monitor requested\n");
@@ -2225,7 +2313,7 @@ static void usage(void)
 		"\t-a, --all,--auto       Find tests and run them\n"
 		"\t-b, --dbus             Start D-Bus system daemon\n"
 		"\t-s, --dbus-session     Start D-Bus session daemon\n"
-		"\t-d, --daemon           Start bluetoothd\n"
+		"\t-d, --daemon[=log_path] Start bluetoothd and log to a host file\n"
 		"\t-m, --monitor          Start btmon\n"
 		"\t-l, --emulator[=num]   Start btvirt\n"
 		"\t-A, --audio[=path]     Start audio server\n"
@@ -2254,7 +2342,7 @@ static const struct option main_options[] = {
 	{ "dbus",    no_argument,       NULL, 'b' },
 	{ "dbus-session", no_argument,  NULL, 's' },
 	{ "unix",    optional_argument, NULL, 'u' },
-	{ "daemon",  no_argument,       NULL, 'd' },
+	{ "daemon",  optional_argument, NULL, 'd' },
 	{ "emulator", no_argument,      NULL, 'l' },
 	{ "monitor", no_argument,       NULL, 'm' },
 	{ "qemu",    required_argument, NULL, 'q' },
@@ -2295,7 +2383,7 @@ int main(int argc, char *argv[])
 		int opt;
 
 		opt = getopt_long(argc, argv,
-				"au::bdsl::mq:Hk:A::U:P:o:F::TRvh",
+				"au::bd::sl::mq:Hk:A::U:P:o:F::TRvh",
 				main_options, NULL);
 		if (opt < 0)
 			break;
@@ -2318,6 +2406,19 @@ int main(int argc, char *argv[])
 		case 'd':
 			start_dbus = true;
 			start_daemon = true;
+			if (optarg) {
+				/* Commas separate QEMU chardev options. */
+				if (strchr(optarg, ',')) {
+					fprintf(stderr, "Unexpected ',' in "
+							"daemon log path "
+							"'%s'\n", optarg);
+					return EXIT_FAILURE;
+				}
+
+				daemon_log_path = optarg;
+				daemon_log = true;
+			}
+
 			break;
 		case 'l':
 			num_emulator = optarg ? atoi(optarg) : 1;
@@ -2404,9 +2505,9 @@ int main(int argc, char *argv[])
 
 	if (is_uml_kernel(kernel_image)) {
 		if (num_devs || usb_dev || pcie_dev || qemu_binary ||
-							qemu_host_cpu) {
-			fprintf(stderr, "-u, -U, -P, -q and -H need QEMU, not "
-						"User Mode Linux\n");
+		    qemu_host_cpu || daemon_log) {
+			fprintf(stderr, "-u, -U, -P, -q, -H and -d<log_path> "
+					"need QEMU, not User Mode Linux\n");
 			return EXIT_FAILURE;
 		}
 
