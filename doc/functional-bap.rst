@@ -682,6 +682,35 @@ test_bap_broadcast_ac13_transport_acquire
 	Unlike the true wireless pair below, where each sink syncs to the
 	BIS of its own channel, a single sink syncs to both BIS of the BIG.
 
+test_bap_broadcast_restart
+--------------------------
+
+:Setup: As above, with ``client/scripts/broadcast-source.bt``.
+
+:Steps:
+	1. Sink: ``transport.select <transport>``, answering the broadcast
+	   code, as in test_bap_broadcast_transport_acquire.
+	2. Restart `bluetoothd` on the source, as ``systemctl restart
+	   bluetooth`` would: stop it and start it again with the same
+	   configuration and state directory.
+	3. Source: start `bluetoothctl` again with the script, which
+	   broadcasts again.
+	4. Sink: ``transport.select <transport>`` on the new transport,
+	   answering the broadcast code.
+
+:Expected:
+	1. ``Acquire successful`` and ``State: active``.
+	2. The sink loses the BIG and its transport is removed.
+	3. ``Acquire successful`` on the source.
+	4. The sink, still scanning, synchronizes to the broadcast again:
+	   a transport is created, ``Acquire successful`` and
+	   ``State: active``.
+
+:Notes: Once every stream of the broadcast is gone with the BIG, the
+	sink synchronizes to the periodic advertising of the source again,
+	as when it first found it, and finds its BASE again once it comes
+	back.
+
 TRUE WIRELESS BROADCAST
 =======================
 
