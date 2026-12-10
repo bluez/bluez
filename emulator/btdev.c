@@ -6283,7 +6283,8 @@ static int cmd_set_pa_enable(struct btdev *dev, const void *data, uint8_t len)
 		if (!remote || remote == dev)
 			continue;
 
-		if (dev->le_scan_enable &&
+		/* The receiver has to be scanning to synchronize */
+		if (dev->le_pa_enable && remote->le_scan_enable &&
 			queue_find(remote->le_per_adv, match_sync_handle,
 			UINT_TO_PTR(INV_HANDLE)))
 			le_pa_sync_estabilished(remote, dev,
