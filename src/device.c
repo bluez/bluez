@@ -206,6 +206,7 @@ struct btd_device {
 	struct btd_bearer *bredr;
 	struct btd_bearer *le;
 	bool		pending_paired;		/* "Paired" waiting for SDP */
+	bool		pending_accept;		/* Accept on connection */
 	bool		svc_refreshed;
 	bool		refresh_discovery;
 
@@ -857,6 +858,8 @@ static void gatt_server_cleanup(struct btd_device *device)
 
 static void attio_cleanup(struct btd_device *device)
 {
+	device->pending_accept = false;
+
 	if (device->att_disconn_id)
 		bt_att_unregister_disconnect(device->att,
 							device->att_disconn_id);
@@ -3936,6 +3939,8 @@ static void device_update_last_used(struct btd_device *device,
 	store_device_info(device);
 }
 
+static void device_accept_gatt_profiles(struct btd_device *device);
+
 void device_add_connection(struct btd_device *dev, uint8_t bdaddr_type,
 							uint32_t flags)
 {
@@ -3971,6 +3976,9 @@ void device_add_connection(struct btd_device *dev, uint8_t bdaddr_type,
 
 	state->connected = true;
 	state->initiator = flags & BIT(3);
+
+	if (dev->pending_accept)
+		device_accept_gatt_profiles(dev);
 
 	if (dev->le_state.connected && dev->bredr_state.connected)
 		return;
@@ -4087,6 +4095,7 @@ void device_remove_connection(struct btd_device *device, uint8_t bdaddr_type,
 	state->connected = false;
 	state->initiator = false;
 	state->disconn_reason = reason;
+	device->pending_accept = false;
 	device->general_connect = FALSE;
 
 	device_set_svc_refreshed(device, false);
@@ -4923,8 +4932,22 @@ static void device_add_gatt_services(struct btd_device *device)
 static void device_accept_gatt_profiles(struct btd_device *device)
 {
 	GSList *l;
-	bool initiator = btd_device_is_initiator(device);
+	bool initiator;
 	GSList *services;
+
+	/* Whether the connection was initiated locally is only known once
+	 * the MGMT Device Connected event has been processed: an ATT channel
+	 * may be accepted before, e.g. while a connection attempt of our own
+	 * is still pending and the remote connects first, so wait for it.
+	 */
+	if (!device->le_state.connected && !device->bredr_state.connected) {
+		DBG("Waiting for the connection to accept profiles");
+		device->pending_accept = true;
+		return;
+	}
+
+	device->pending_accept = false;
+	initiator = btd_device_is_initiator(device);
 
 	DBG("initiator %s", initiator ? "true" : "false");
 
