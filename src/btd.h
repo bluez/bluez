@@ -114,6 +114,7 @@ struct btd_csis {
 	uint8_t sirk[16];
 	uint8_t size;
 	uint8_t rank;
+	bool	auto_accept;
 };
 
 struct btd_avdtp_opts {

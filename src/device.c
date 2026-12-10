@@ -7990,10 +7990,12 @@ int device_confirm_passkey(struct btd_device *device, uint8_t type,
 	auth->passkey = passkey;
 
 	if (confirm_hint) {
-		if (device->bonding != NULL) {
-			/* We know the client has indicated the intent to pair
-			 * with the peer device, so we can auto-accept.
-			 */
+		/* We know the client has indicated the intent to pair
+		 * with the peer device, or with another member of its
+		 * coordinated set, so we can auto-accept.
+		 */
+		if (device->bonding != NULL || (btd_opts.csis.auto_accept &&
+				btd_set_has_paired_member(device))) {
 			btd_adapter_confirm_reply(device->adapter,
 						  &device->bdaddr,
 						  type, TRUE);
