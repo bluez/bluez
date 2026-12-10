@@ -433,3 +433,115 @@ def test_a2dp_open_collision(hosts):
     # transport channel, so the stream is aborted. The policy plugin then
     # connects again, without collision this time.
     wait_until(host1.avdtp_sink.opened)
+
+
+#
+# A2DP stream alongside discovery or a HoG device
+#
+
+
+def acquire(source):
+    """Acquire the transport of the source, returning it once active."""
+    _, m = source.expect(TRANSPORT_RE)
+    transport = m[0].decode("utf-8")
+
+    source.send(f"transport.acquire {transport}\n")
+    source.expect(r"Acquire successful: fd \d+ MTU \d+:\d+")
+    source.expect(f"Transport {transport} State: active")
+
+    return transport
+
+
+def expect_active(source, transport):
+    """The transport is still active."""
+    source.send(f"transport.show {transport}\n")
+    source.expect(f"Transport {transport}")
+    _, m = source.expect(r"\tState: (\w+)")
+    assert m[0] == b"active"
+
+
+@host_config(
+    [Bluetoothd(), Pexpect()],
+    [Bluetoothd(), Pexpect()],
+    [Bluetoothd(), Pexpect()],
+)
+def test_a2dp_inquiry(hosts):
+    host0, host1, host2 = hosts
+
+    source = start_bluetoothctl(host0, "a2dp-source-sbc.bt")
+    sink = start_bluetoothctl(host1, "a2dp-sink-sbc.bt")
+    pair(host0, source, host1, sink)
+
+    source.send(f"connect {host1.bdaddr}\n")
+    source.expect("Connection successful")
+    transport = acquire(source)
+
+    # While streaming, inquire for a third, discoverable host
+    other = host2.pexpect.spawn(
+        [
+            find_exe("client", "bluetoothctl"),
+            "--init-script",
+            script("gap-discoverable.bt"),
+        ]
+    )
+    other.expect(f"Controller {host2.bdaddr.upper()} Discoverable: yes")
+
+    source.send("scan bredr\n")
+    source.expect(f"Controller {host0.bdaddr.upper()} Discovering: yes")
+    source.expect(rf"NEW[^\r\n]*\] Device {host2.bdaddr.upper()}")
+    source.send("scan off\n")
+    source.expect(f"Controller {host0.bdaddr.upper()} Discovering: no")
+
+    expect_active(source, transport)
+
+
+@host_config(
+    [
+        Bluetoothd(conf="[GATT]\nExportClaimedServices = read-write\n"),
+        Pexpect(),
+    ],
+    [Bluetoothd(), Pexpect()],
+    [Bluetoothd(conf="[General]\nControllerMode = le\n"), Pexpect()],
+)
+def test_a2dp_hog(hosts):
+    from .test_hog import (
+        LOCAL_REPORT,
+        REPORTS,
+        enable_notifications,
+        expect_notification,
+        notify,
+    )
+    from .test_hog import pair_le as hog_pair_le
+    from .test_hog import spawn_bluetoothctl as hog_bluetoothctl
+
+    host0, host1, host2 = hosts
+
+    source = start_bluetoothctl(host0, "a2dp-source-sbc.bt")
+    sink = start_bluetoothctl(host1, "a2dp-sink-sbc.bt")
+    pair(host0, source, host1, sink)
+
+    source.send(f"connect {host1.bdaddr}\n")
+    source.expect("Connection successful")
+    transport = acquire(source)
+
+    # While streaming, pair with a HID device over LE and receive its
+    # reports. The source has no auto agent, so it is given one to pair
+    # Just Works.
+    source.send("agent off\n")
+    source.expect("Agent unregistered")
+    source.send("agent NoInputNoOutput\n")
+    source.expect("Agent registered")
+    source.send("default-agent\n")
+    source.expect("Default agent request successful")
+
+    device = hog_bluetoothctl(host2, "hog-device.bt")
+    device.expect("Application registered")
+    hog_pair_le(host0, source, host2, device)
+
+    enable_notifications(source, device, "2a4d", LOCAL_REPORT)
+
+    for report in REPORTS:
+        notify(device, LOCAL_REPORT, report)
+        assert expect_notification(source) == report
+
+    expect_active(source, transport)
