@@ -387,6 +387,8 @@ static int asha_source_device_probe(struct btd_service *service)
 	return 0;
 }
 
+static void asha_source_endpoint_unregister(struct bt_asha_device *asha);
+
 static void asha_source_device_remove(struct btd_service *service)
 {
 	struct bt_asha_device *asha_dev;
@@ -402,6 +404,13 @@ static void asha_source_device_remove(struct btd_service *service)
 		DBG("Not handling ASHA profile");
 		return;
 	}
+
+	/* The endpoint and transport are normally unregistered on disconnect,
+	 * but the service can also be removed without a disconnect callback
+	 * (e.g. when the device is blocked), and their D-Bus objects would
+	 * then keep pointing to the freed device.
+	 */
+	asha_source_endpoint_unregister(asha_dev);
 
 	bt_asha_free(asha_dev->asha);
 	g_free(asha_dev);
