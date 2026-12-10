@@ -306,6 +306,29 @@ test_bap_unicast_power_cycle
 	through the mgmt interface rather than **rfkill(8)**, as the
 	emulated controllers cannot be blocked.
 
+test_bap_unicast_inquiry[inquiry|inquiry-scan]
+----------------------------------------------
+
+:Setup: As in `UNICAST`_, except the initiator runs `bluetoothd`
+	without ``ControllerMode = le``, so it also uses BR/EDR, e.g. a
+	phone or computer, and a third host runs `bluetoothd` and
+	`bluetoothctl`, see **functional-gap(7)**.
+
+:Steps:
+	1. Pair the initiator with the acceptor, and acquire both
+	   transports.
+	2. With ``inquiry``: host2 runs ``client/scripts/gap-discoverable.bt``
+	   and the initiator ``scan bredr``. With ``inquiry-scan``: the
+	   initiator ``discoverable on`` and host2 runs
+	   ``client/scripts/scan-bredr.bt``.
+	3. Initiator: ``transport.show <transport>`` for both transports.
+
+:Expected:
+	1. Both transports move to ``State: active``.
+	2. With ``inquiry``, ``Device <host2 bdaddr>`` on the initiator.
+	   With ``inquiry-scan``, ``Device <initiator bdaddr>`` on host2.
+	3. Both transports are still ``State: active``.
+
 DUPLEX UNICAST
 ==============
 
