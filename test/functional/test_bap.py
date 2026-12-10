@@ -1172,6 +1172,28 @@ set_host_config = host_config(
 )
 
 
+def start_attacker(host):
+    """
+    bluetoothctl with an agent accepting pairing, so the device posing as
+    a member never blocks it.
+    """
+    ctl = host.pexpect.spawn(
+        [find_exe("client", "bluetoothctl"), "-a", "auto:NoInputNoOutput"]
+    )
+    ctl.expect("Agent registered")
+    return ctl
+
+
+def advertise_rsi(host, rsi):
+    """
+    Advertise the given RSI through the management interface, as
+    bluetoothd only advertises the RSI of its own SIRK.
+    """
+    btmgmt = find_exe("tools", "btmgmt")
+    data = "072e" + rsi.hex()
+    host.call(run, [btmgmt, "add-adv", "-c", "-g", "-d", data, "1"], check=True)
+
+
 @pytest.fixture
 def secure_connections(hosts, request):
     """Set Secure Connections from fixture param"""
@@ -1184,15 +1206,7 @@ def secure_connections(hosts, request):
         host.call(run, [btmgmt, "sc", request.param], check=True)
 
 
-@pytest.fixture
-def set_hosts(hosts, secure_connections):
-    """
-    Initiator (host0) and two acceptors forming a coordinated set, one
-    taking the left channel (host1) and one the right (host2), paired
-    over LE.
-    """
-    host0, host1, host2 = hosts
-
+def start_set(host0, host1, host2):
     initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
     left = start_bluetoothctl(host1, "bap-sink-lc3-left.bt")
     right = start_bluetoothctl(host2, "bap-sink-lc3-right.bt")
@@ -1205,6 +1219,20 @@ def set_hosts(hosts, secure_connections):
     # discards everything before what it matches.
     left.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
     right.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+
+    return initiator, left, right
+
+
+@pytest.fixture
+def set_hosts(hosts, secure_connections):
+    """
+    Initiator (host0) and two acceptors forming a coordinated set, one
+    taking the left channel (host1) and one the right (host2), paired
+    over LE.
+    """
+    host0, host1, host2 = hosts
+
+    initiator, left, right = start_set(host0, host1, host2)
 
     # A previous test may have left everything in place, in which case
     # there is nothing to set up and the transports are used as they
@@ -1219,6 +1247,30 @@ def set_hosts(hosts, secure_connections):
     # a previous test would already be paired, connected and part of
     # the set, so none of the events waited for below would be
     # reported again
+    transports = pair_set(host0, host1, host2, initiator, left, right)
+
+    yield host0, host1, host2, initiator, left, right, transports
+
+
+def pair_set(
+    host0,
+    host1,
+    host2,
+    initiator,
+    left,
+    right,
+    extra=(),
+    failures=FAILURES,
+    others=(),
+):
+    """
+    Pair the members of a coordinated set, host1 and host2, from a clean
+    state, returning the transports of the PAC Sink of each member.
+
+    Each of the extra patterns given has to be matched as well, and any
+    of the failures fails the pairing. The other hosts given have to be
+    found before pairing, along with the members.
+    """
     remove_device(initiator, host1)
     remove_device(initiator, host2)
     remove_device(left, host0)
@@ -1235,10 +1287,7 @@ def set_hosts(hosts, secure_connections):
     # found later would not be part of it
     expect_all(
         initiator,
-        [
-            f"Device {host1.bdaddr.upper()}",
-            f"Device {host2.bdaddr.upper()}",
-        ],
+        [f"Device {host.bdaddr.upper()}" for host in (host1, host2) + tuple(others)],
     )
 
     # Stop scanning before connecting, so the discovery does not
@@ -1275,12 +1324,12 @@ def set_hosts(hosts, secure_connections):
             f"Device {host2.bdaddr.upper()} Bonded: yes",
             CONFIGURED + TRANSPORT.format(dev_addr(host1)),
             CONFIGURED + TRANSPORT.format(dev_addr(host2)),
-        ],
+        ]
+        + list(extra),
+        failures,
     )
 
-    transports = [m[0].decode("utf-8") for m in groups[-2:]]
-
-    yield host0, host1, host2, initiator, left, right, transports
+    return [m[0].decode("utf-8") for m in groups[3:5]]
 
 
 @pytest.mark.parametrize(
@@ -1308,6 +1357,96 @@ def test_bap_unicast_set_transport_acquire(set_hosts):
         initiator,
         [acquired, acquired]
         + [f"Transport {transport} State: active" for transport in transports],
+    )
+
+
+# Printed by the auto agent of bluetoothctl on RequestAuthorization
+AGENT_AUTHORIZATION = "Request authorization"
+
+
+@pytest.mark.parametrize(
+    "secure_connections", ["on", "off"], ids=["sc", "legacy"], indirect=True
+)
+@set_host_config
+def test_bap_unicast_set_pair_no_agent(secure_connections, hosts):
+    host0, host1, host2 = hosts
+    initiator, left, right = start_set(host0, host1, host2)
+
+    # Neither the member paired by the user nor the one paired along
+    # with it calls the agent of the central
+    pair_set(
+        host0,
+        host1,
+        host2,
+        initiator,
+        left,
+        right,
+        failures=FAILURES + [rf"({AGENT_AUTHORIZATION})"],
+    )
+
+
+@pytest.mark.parametrize(
+    "secure_connections", ["on", "off"], ids=["sc", "legacy"], indirect=True
+)
+@host_config(
+    [
+        Bluetoothd(conf=BAP_CONF + "\n[CSIS]\nAutoAcceptMembers = false\n"),
+        Pexpect(),
+    ],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+)
+def test_bap_unicast_set_pair_agent(secure_connections, hosts):
+    host0, host1, host2 = hosts
+    initiator, left, right = start_set(host0, host1, host2)
+
+    # Only the member not paired by the user calls the agent
+    pair_set(host0, host1, host2, initiator, left, right, extra=[AGENT_AUTHORIZATION])
+
+
+# The RSI as reported by info, the AD type then its value as a hexdump
+RSI_RE = (
+    r"AdvertisingData\.Key: 0x2e \(46\)\s+"
+    r"\S*AdvertisingData\.Value:\s+((?:[0-9a-f]{2} ){5}[0-9a-f]{2})"
+)
+
+
+@host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+)
+def test_bap_unicast_set_pair_copied_rsi(hosts):
+    host0, host1, host2, host3 = hosts
+    initiator, left, right = start_set(host0, host1, host2)
+    attacker = start_attacker(host3)
+
+    remove_device(initiator, host3)
+    remove_device(attacker, host0)
+
+    initiator.send("scan on\n")
+    initiator.expect(f"Device {host2.bdaddr.upper()}")
+    initiator.send("scan off\n")
+
+    initiator.send(f"info {host2.bdaddr.upper()}\n")
+    _, m = initiator.expect(RSI_RE)
+    rsi = bytes.fromhex(m[0].decode("utf-8").replace(" ", ""))
+
+    # Another device advertising the same RSI, as copied from the air
+    advertise_rsi(host3, rsi)
+
+    # Whichever of the two is connected, it can't be told apart from
+    # the member, so the agent is called instead of accepting it
+    pair_set(
+        host0,
+        host1,
+        host2,
+        initiator,
+        left,
+        right,
+        extra=[AGENT_AUTHORIZATION],
+        others=[host3],
     )
 
 
