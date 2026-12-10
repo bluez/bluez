@@ -258,28 +258,32 @@ done:
 		set_connect_next(set);
 }
 
+static bool rsi_match(struct btd_device_set *set, struct bt_ad_data *ad)
+{
+	struct bt_crypto *crypto;
+	uint8_t res[3];
+	bool ret;
+
+	if (ad->type != BT_AD_CSIP_RSI || ad->len < 6)
+		return false;
+
+	crypto = bt_crypto_new();
+	if (!crypto)
+		return false;
+
+	ret = bt_crypto_sih(crypto, set->sirk, ad->data + 3, res);
+
+	bt_crypto_unref(crypto);
+
+	return ret && !memcmp(ad->data, res, sizeof(res));
+}
+
 static void foreach_rsi(void *data, void *user_data)
 {
 	struct bt_ad_data *ad = data;
 	struct btd_device_set *set = user_data;
-	struct bt_crypto *crypto;
-	uint8_t res[3];
 
-	if (ad->type != BT_AD_CSIP_RSI || ad->len < 6)
-		return;
-
-	crypto = bt_crypto_new();
-	if (!crypto)
-		return;
-
-	if (!bt_crypto_sih(crypto, set->sirk, ad->data + 3, res)) {
-		bt_crypto_unref(crypto);
-		return;
-	}
-
-	bt_crypto_unref(crypto);
-
-	if (memcmp(ad->data, res, sizeof(res)))
+	if (!rsi_match(set, ad))
 		return;
 
 	/* Attempt to use existing gatt_db from set if device has never been
@@ -385,6 +389,86 @@ bool btd_set_remove_device(struct btd_device_set *set,
 						BTD_DEVICE_SET_INTERFACE);
 
 	return true;
+}
+
+struct member_match {
+	struct btd_device_set *set;
+	struct btd_device *device;
+	const uint8_t *rsi;
+	bool copied;
+};
+
+static void foreach_member_rsi(void *data, void *user_data)
+{
+	struct bt_ad_data *ad = data;
+	struct member_match *match = user_data;
+
+	if (!match->rsi && rsi_match(match->set, ad))
+		match->rsi = ad->data;
+}
+
+static void foreach_copy_rsi(void *data, void *user_data)
+{
+	struct bt_ad_data *ad = data;
+	struct member_match *match = user_data;
+
+	if (ad->type == BT_AD_CSIP_RSI && ad->len >= 6 &&
+				!memcmp(ad->data, match->rsi, 6))
+		match->copied = true;
+}
+
+static void foreach_copy(struct btd_device *device, void *data)
+{
+	struct member_match *match = data;
+
+	if (device == match->device || match->copied)
+		return;
+
+	btd_device_foreach_ad(device, foreach_copy_rsi, match);
+}
+
+static bool match_paired(const void *data, const void *user_data)
+{
+	struct btd_device *device = (void *) data;
+
+	return device != user_data &&
+		device_is_paired(device, btd_device_get_bdaddr_type(device));
+}
+
+bool btd_set_has_paired_member(struct btd_device *device)
+{
+	struct btd_adapter *adapter = device_get_adapter(device);
+	const struct queue_entry *entry;
+
+	for (entry = queue_get_entries(set_list); entry; entry = entry->next) {
+		struct member_match match = { entry->data, device, NULL,
+								false };
+
+		if (match.set->adapter != adapter)
+			continue;
+
+		if (!queue_find(match.set->devices, match_paired, device))
+			continue;
+
+		btd_device_foreach_ad(device, foreach_member_rsi, &match);
+		if (!match.rsi)
+			continue;
+
+		/* Each member generates its own RSI, so the same one advertised
+		 * by another device means one of them has copied it and they
+		 * can't be told apart.
+		 */
+		btd_adapter_for_each_device(adapter, foreach_copy, &match);
+		if (match.copied) {
+			DBG("RSI of %s advertised by another device",
+						device_get_path(device));
+			return false;
+		}
+
+		return true;
+	}
+
+	return false;
 }
 
 const char *btd_set_get_path(struct btd_device_set *set)

@@ -7985,6 +7985,17 @@ int device_confirm_passkey(struct btd_device *device, uint8_t type,
 		}
 	}
 
+	/* Another member of the coordinated set has been paired, so the
+	 * user has already indicated the intent to pair with the set.
+	 */
+	if (confirm_hint && btd_opts.csis.auto_accept &&
+				!device_is_paired(device, type) &&
+				btd_set_has_paired_member(device)) {
+		btd_adapter_confirm_reply(device->adapter, &device->bdaddr,
+							type, TRUE);
+		return 0;
+	}
+
 	auth = new_auth(device, type, AUTH_TYPE_CONFIRM, FALSE);
 	if (!auth)
 		return -EPERM;
