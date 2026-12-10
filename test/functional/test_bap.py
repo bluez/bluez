@@ -1886,3 +1886,38 @@ def test_bap_unicast_power_cycle(unicast_hosts):
 
     transports = list(expect_transports(initiator, configured=True))
     acquire_all(initiator, transports, cis=2)
+
+
+@host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+)
+def test_bap_broadcast_restart(hosts, restart_bluetoothd):
+    source_host, sink_host = hosts
+
+    def sync(sink):
+        _, m = sink.expect(CONFIGURED + TRANSPORT_RE)
+        transport = m[0].decode("utf-8")
+
+        sink.send(f"transport.select {transport}\n")
+        sink.expect(r"Enter bcode\[value/no\]:")
+        sink.send(f"{BCAST_CODE}\n")
+        expect_all(sink, [ACQUIRED, f"Transport {transport} State: active"])
+
+        return transport
+
+    source, sink = start_broadcast(hosts, "broadcast-source.bt")
+    transport = sync(sink)
+
+    # Restart the stack of the source: the broadcast stops, so the sink
+    # loses the BIG and its transport goes away
+    restart_bluetoothd(source_host)
+    sink.expect(rf"DEL[^\r\n]*\] Transport {transport}")
+
+    # The endpoint of bluetoothctl is gone with the daemon, so it is
+    # started again to broadcast, and the sink, still scanning, syncs to it
+    source.close()
+    source = start_bluetoothctl(source_host, "broadcast-source.bt")
+    source.expect(ACQUIRED)
+
+    sync(sink)
