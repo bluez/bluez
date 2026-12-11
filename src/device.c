@@ -876,6 +876,22 @@ static void attio_cleanup(struct btd_device *device)
 	}
 }
 
+static void svc_callbacks_complete(struct btd_device *dev, int err)
+{
+	while (dev->svc_callbacks) {
+		struct svc_callback *cb = dev->svc_callbacks->data;
+
+		if (cb->idle_id > 0)
+			g_source_remove(cb->idle_id);
+
+		cb->func(dev, err, cb->user_data);
+
+		dev->svc_callbacks = g_slist_delete_link(dev->svc_callbacks,
+							dev->svc_callbacks);
+		g_free(cb);
+	}
+}
+
 static void browse_request_cancel(struct browse_req *req)
 {
 	struct btd_device *device = req->device;
@@ -888,6 +904,9 @@ static void browse_request_cancel(struct browse_req *req)
 	attio_cleanup(device);
 
 	browse_request_free(req);
+
+	/* Nothing else completes the callbacks waiting for this discovery */
+	svc_callbacks_complete(device, -ECANCELED);
 }
 
 static void svc_dev_remove(gpointer user_data)
@@ -3298,18 +3317,7 @@ static void device_svc_resolved(struct btd_device *dev, uint8_t browse_type,
 	if (req)
 		browse_request_complete(req, browse_type, bdaddr_type, err);
 
-	while (dev->svc_callbacks) {
-		struct svc_callback *cb = dev->svc_callbacks->data;
-
-		if (cb->idle_id > 0)
-			g_source_remove(cb->idle_id);
-
-		cb->func(dev, err, cb->user_data);
-
-		dev->svc_callbacks = g_slist_delete_link(dev->svc_callbacks,
-							dev->svc_callbacks);
-		g_free(cb);
-	}
+	svc_callbacks_complete(dev, err);
 
 	btd_device_update_allowed_services(dev);
 	device_resolved_drivers(dev->adapter, dev);
