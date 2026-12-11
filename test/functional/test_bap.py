@@ -1930,3 +1930,52 @@ def test_bap_broadcast_restart(hosts, restart_bluetoothd, source_script, num_bis
     source.expect(ACQUIRED)
 
     sync(sink)
+
+
+# The initiator also uses BR/EDR, e.g. a phone or computer streaming to
+# earbuds while discovering or being discovered by other devices
+DUAL_BAP_CONF = BAP_CONF.replace("ControllerMode = le\n", "")
+
+dual_host_config = host_config(
+    [Bluetoothd(conf=DUAL_BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(), Pexpect()],
+)
+
+
+@dual_host_config
+@pytest.mark.parametrize("role", ["inquiry", "inquiry-scan"])
+def test_bap_unicast_inquiry(hosts, role):
+    from .test_gap import discoverable, scan
+
+    host0, host1, host2 = hosts
+
+    initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
+    acceptor = start_bluetoothctl(host1, "bap-sink-lc3.bt")
+    pair_le(host0, initiator, host1, acceptor)
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=2)
+
+    if role == "inquiry":
+        # While streaming, the initiator inquires for a discoverable host
+        discoverable(host2)
+        initiator.send("scan bredr\n")
+        expect_all(
+            initiator,
+            [
+                f"Controller {host0.bdaddr.upper()} Discovering: yes",
+                rf"NEW[^\r\n]*\] Device {host2.bdaddr.upper()}",
+            ],
+        )
+        initiator.send("scan off\n")
+    else:
+        # While streaming, the initiator is discoverable and found by a
+        # host inquiring for it
+        initiator.send("discoverable on\n")
+        expect_all(initiator, [f"Controller {host0.bdaddr.upper()} Discoverable: yes"])
+        other = scan(host2)
+        other.expect(rf"NEW[^\r\n]*\] Device {host0.bdaddr.upper()}")
+
+    for path in transports:
+        assert show_state(initiator, path) == "active"
