@@ -9,7 +9,13 @@ import time
 
 import pytest
 
-from pytest_bluezenv import Bluetoothd, Pexpect, find_exe, host_config
+from pytest_bluezenv import (
+    Bluetoothd,
+    Pexpect,
+    find_exe,
+    host_config,
+    parametrized_host_config,
+)
 from pytest_bluezenv.utils import bluez_src_dir
 
 pytestmark = [pytest.mark.vm]
@@ -358,3 +364,36 @@ def test_gap_rfcomm_power_cycle(hosts, paired_ctls):
     client.expect("Done")
 
     assert rfcomm_receive(server, frames * RFCOMM_FRAME) == frames * RFCOMM_FRAME
+
+
+# Controller modes, with the settings the controller is expected to report
+# and not to report once bluetoothd has configured it
+CONTROLLER_MODES = {
+    "dual": ({"br/edr", "le"}, set()),
+    "bredr": ({"br/edr"}, {"le"}),
+    "le": ({"le"}, {"br/edr"}),
+}
+
+controller_mode_config = parametrized_host_config(
+    [
+        ([Bluetoothd(conf=f"[General]\nControllerMode = {mode}\n"), Pexpect()],)
+        for mode in CONTROLLER_MODES
+    ],
+    ids=list(CONTROLLER_MODES),
+)
+
+
+@controller_mode_config
+def test_gap_controller_mode(hosts, request):
+    (host,) = hosts
+
+    mode = request.node.callspec.id.split("-")[0]
+    present, absent = CONTROLLER_MODES[mode]
+
+    ctl = spawn_bluetoothctl(host)
+    ctl.send("mgmt.info\n")
+    _, m = expect(ctl, r"current settings: ([^\r\n]*)", timeout=REPLY_TIMEOUT)
+    settings = set(m[0].decode("utf-8").split())
+
+    assert present <= settings, settings
+    assert not absent & settings, settings
