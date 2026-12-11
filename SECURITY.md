@@ -57,10 +57,8 @@ All the vulnerabilities reported through GitHub's security advisories feature
 will be assigned a unique GHSA, which can be used to reference the issue
 externally.
 
-BlueZ maintainers will aim to work with either
-[GitHub](https://docs.github.com/en/code-security/concepts/vulnerability-reporting-and-management/repository-security-advisories#cve-identification-numbers)
-or [Red Hat](https://access.redhat.com/articles/red_hat_cve_program) as CNAs
-to get CVE IDs assigned, on a best effort basis.
+BlueZ maintainers will aim to work with their preferred reputable CNA to get
+CVE IDs assigned, on a best effort basis.
 
 Vulnerabilities reported publicly through the linux-bluetooth mailing-list,
 or in any other manner, will not be assigned CVE IDs, and BlueZ maintainers
@@ -69,15 +67,10 @@ will not be working with CNA to get a CVE ID assigned to that vulnerability.
 ## Disclosure
 
 Once an issue has been discussed privately, accepted as a security issue by
-BlueZ developers, a fix created, and if the severity of the issue is
-high enough (usually only for critical/high), BlueZ developers will aim
-to have distributions forewarned about the issue through the private
-[linux-distros@vs.openwall.org](mailto:linux-distros@vs.openwall.org) mailing-list.
-
-Note that we recommend informing BlueZ developers and working on a fix first,
-before involving the `linux-distros`, as this list has a relatively short
-embargo period which might not allow for much time for the BlueZ developers
-to create and test robust fixes.
+BlueZ developers, BlueZ developers will request a CVE ID from their preferred
+reputable CNA that has agreed to coordinate disclosure to
+other distributions through the private [linux-distros@vs.openwall.org](mailto:linux-distros@vs.openwall.org)
+mailing-list, which project maintainers do not usually have access to.
 
 We will not be doing any coordinated or restricted disclosure for issues that
 are considered of low or moderate severity. The advisory for such an issue
