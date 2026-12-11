@@ -268,6 +268,51 @@ test_adv_monitor_GHSA_hhgc_hfgf_8m4x
 	happens during the ``ADD_ADV_PATTERNS_MONITOR`` mgmt call, before
 	the monitor is activated. Marked ``sa``.
 
+test_input.py
+=============
+
+HID host (`profiles/input`) over BR/EDR. host1 acts as the HID device
+with the `HidDevice` plugin: it runs `bluetoothd` without the input
+plugin, registers a HID SDP record through
+``org.bluez.ProfileManager1.RegisterProfile`` and opens the HID
+channels with L2CAP sockets.
+
+test_input_authorize_browse_cancelled
+-------------------------------------
+
+:Setup: Two hosts, each with a ``NoInputNoOutput`` agent.
+
+	.. code-block::
+
+		+--------------------+                 +--------------------+
+		| host0              |      BR/EDR     | host1              |
+		| bluetoothd, agent  | --------------> | bluetoothd, agent  |
+		| HID host           |                 | HidDevice          |
+		|                    | <-------------- | HID record         |
+		+--------------------+   HID channels  +--------------------+
+
+:Steps:
+	1. host0 discovers host1 until it has the HID UUID from the EIR,
+	   which creates the input device.
+	2. host1's `bluetoothd` is stopped with ``SIGSTOP``.
+	3. A separate process on host0 calls ``org.bluez.Device1.Pair``.
+	   The kernels pair on their own, and host0's service discovery
+	   stays pending as host1 does not answer SDP.
+	4. host1 connects the HID control channel and starts connecting the
+	   interrupt channel, whose authorization waits for the service
+	   discovery.
+	5. The process that called ``Pair`` is killed, which cancels the
+	   service discovery.
+
+:Expected:
+	1. No agent request before step 5.
+	2. host0's agent receives ``org.bluez.Agent1.AuthorizeService`` for
+	   the HID UUID within 10 s of step 5.
+
+:Notes: Without the authorization, host0's input server keeps the
+	connection pending while the link is up and refuses every other
+	HID connection with "setup in progress".
+
 test_kernel_testers.py
 ======================
 
