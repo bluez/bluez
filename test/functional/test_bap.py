@@ -1795,10 +1795,25 @@ concurrent_host_config = host_config(
 )
 
 
+# Streams run alongside the HID device: stereo music to an acceptor on
+# two CIS, or a voice call to a headset with a microphone on a single
+# bidirectional CIS
+UNICAST_STREAMS = {
+    "music": ("bap-source-lc3.bt", "bap-sink-lc3.bt", 2),
+    "voice": ("bap-duplex-lc3.bt", "bap-duplex-lc3.bt", 1),
+}
+
+# HID devices, with the reports each of them notifies
+HID_DEVICES = ["keyboard", "mouse"]
+
+
 @concurrent_host_config
-def test_bap_unicast_hog(hosts):
+@pytest.mark.parametrize("stream", list(UNICAST_STREAMS))
+@pytest.mark.parametrize("hid", HID_DEVICES)
+def test_bap_unicast_hog(hosts, stream, hid):
     from .test_hog import (
         LOCAL_REPORT,
+        MOUSE_REPORTS,
         REPORTS,
         enable_notifications,
         expect_notification,
@@ -1809,25 +1824,65 @@ def test_bap_unicast_hog(hosts):
 
     host0, host1, host2 = hosts
 
-    initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
-    acceptor = start_bluetoothctl(host1, "bap-sink-lc3.bt")
+    initiator_script, acceptor_script, cis = UNICAST_STREAMS[stream]
+    initiator = start_bluetoothctl(host0, initiator_script)
+    acceptor = start_bluetoothctl(host1, acceptor_script)
     pair_le(host0, initiator, host1, acceptor)
 
-    left, right = expect_transports(initiator, configured=True)
-    acquire_all(initiator, [left, right], cis=2)
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=cis)
 
     # While streaming, discover and pair the HID device, then receive
     # its reports
-    device = hog_bluetoothctl(host2, "hog-device.bt")
+    if hid == "mouse":
+        device_script, reports = "hog-mouse.bt", MOUSE_REPORTS
+    else:
+        device_script, reports = "hog-device.bt", REPORTS
+
+    device = hog_bluetoothctl(host2, device_script)
     device.expect("Application registered", timeout=REPLY_TIMEOUT)
     hog_pair_le(host0, initiator, host2, device)
 
     enable_notifications(initiator, device, "2a4d", LOCAL_REPORT)
 
-    for report in REPORTS:
+    for report in reports:
         notify(device, LOCAL_REPORT, report)
         assert expect_notification(initiator) == report
 
     # The stream is not disturbed
-    for path in (left, right):
+    for path in transports:
         assert show_state(initiator, path) == "active"
+
+
+@unicast_host_config
+def test_bap_unicast_power_cycle(unicast_hosts):
+    host0, host1, initiator, acceptor = unicast_hosts
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=2)
+
+    # Turning the initiator off drops the link and removes the streams
+    initiator.send("power off\n")
+    expect_all(
+        initiator,
+        [
+            f"Controller {host0.bdaddr.upper()} Powered: no",
+            r"DEL[^\r\n]*\] Transport /org/bluez/\S+/fd0",
+            r"DEL[^\r\n]*\] Transport /org/bluez/\S+/fd1",
+        ],
+    )
+    expect_all(acceptor, [f"Device {host0.bdaddr.upper()} Connected: no"])
+
+    # Once on again, the initiator reconnects to the acceptor it is bonded
+    # with as it advertises, and the streams are configured again
+    initiator.send("power on\n")
+    expect_all(
+        initiator,
+        [
+            f"Controller {host0.bdaddr.upper()} Powered: yes",
+            f"Device {host1.bdaddr.upper()} Connected: yes",
+        ],
+    )
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=2)
