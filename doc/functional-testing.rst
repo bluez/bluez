@@ -313,6 +313,33 @@ test_input_authorize_browse_cancelled
 	connection pending while the link is up and refuses every other
 	HID connection with "setup in progress".
 
+test_input_authorize_blocked
+----------------------------
+
+:Setup: As above, with host0's agent able to block a device and accept
+	its pending authorization in one go.
+
+:Steps:
+	1. host0 discovers host1, pairs with it and waits for
+	   ``ServicesResolved``. host1 is not trusted.
+	2. host1 connects the HID channels, and host0's agent receives
+	   ``org.bluez.Agent1.AuthorizeService``.
+	3. With host0's `bluetoothd` stopped, host0's agent sets
+	   ``Blocked`` on host1 and accepts the authorization, then
+	   `bluetoothd` is resumed.
+	4. host0 unblocks host1, and host1 connects the HID channels again.
+
+:Expected: host0's agent receives ``org.bluez.Agent1.AuthorizeService``
+	for the second connection within 10 s.
+
+:Notes: Blocking removes the input device and disconnects host1. The
+	disconnection cancels a pending authorization, so the accept has to
+	be handled first: stopping `bluetoothd` makes it read the ``Set``
+	and the reply together, and dispatch both before the disconnection.
+	The authorized connection then has no input device, and has to be
+	rejected rather than left pending, which would refuse the second
+	connection with "setup in progress".
+
 test_kernel_testers.py
 ======================
 

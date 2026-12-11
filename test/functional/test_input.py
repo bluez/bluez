@@ -41,6 +41,9 @@ HID_INTR_PSM = 0x13
 # is left for it to wait for
 AUTHORIZE_TIMEOUT = 10
 
+# s, time for the D-Bus daemon to pass sent messages on to bluetoothd
+MESSAGE_DELIVERY_DELAY = 0.5
+
 # HID device record, enough for the HID UUID to be in the EIR and for
 # the HID host to find its channels
 HID_RECORD = """<?xml version="1.0" encoding="UTF-8" ?>
@@ -142,6 +145,47 @@ class HidDevice(HostPlugin):
         self.log.info("Interrupt channel connecting")
 
 
+class BlockingAgent(Agent):
+    """
+    Agent that can block a device and accept the pending authorization
+    in one go.
+    """
+
+    @mainloop_wrap
+    def block_and_accept(self, address):
+        """
+        Set Blocked on the device, and reply to the pending agent request
+        without waiting for the Set reply.
+
+        The block disconnects the device, which cancels the request once
+        bluetoothd sees the disconnection. bluetoothd is stopped while
+        both messages are sent, so that it reads them together and
+        dispatches both before it handles the disconnection.
+        """
+        device = self._find_device(address)
+        # No introspection, which would send the Set only after the reply
+        props = dbus.Interface(
+            self.bus.get_object("org.bluez", device.object_path, introspect=False),
+            "org.freedesktop.DBus.Properties",
+        )
+
+        vm_signal_bluetoothd(signal.SIGSTOP)
+        try:
+            self.object_method(
+                props,
+                "Set",
+                "org.bluez.Device1",
+                "Blocked",
+                dbus.Boolean(True, variant_level=1),
+                signature="ssv",
+            )
+            self.reply()
+            self.bus.flush()
+            time.sleep(MESSAGE_DELIVERY_DELAY)
+        finally:
+            vm_signal_bluetoothd(signal.SIGCONT)
+
+
 def vm_signal_bluetoothd(sig):
     subprocess.run(["pkill", f"-{sig}", "-x", "bluetoothd"], check=True)
 
@@ -155,12 +199,34 @@ def vm_device_props(address):
         dev = ifaces.get("org.bluez.Device1")
         if dev and str(dev["Address"]).upper() == address.upper():
             return {
+                "Blocked": bool(dev.get("Blocked", False)),
                 "Bonded": bool(dev.get("Bonded", False)),
                 "Paired": bool(dev.get("Paired", False)),
                 "ServicesResolved": bool(dev.get("ServicesResolved", False)),
                 "UUIDs": [str(u) for u in dev.get("UUIDs", [])],
             }
     return None
+
+
+def vm_set_blocked(address, blocked):
+    bus = dbus.SystemBus()
+    om = dbus.Interface(
+        bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager"
+    )
+    for path, ifaces in om.GetManagedObjects().items():
+        dev = ifaces.get("org.bluez.Device1")
+        if dev and str(dev["Address"]).upper() == address.upper():
+            props = dbus.Interface(
+                bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties"
+            )
+            props.Set(
+                "org.bluez.Device1",
+                "Blocked",
+                dbus.Boolean(blocked, variant_level=1),
+                signature="ssv",
+            )
+            return
+    raise ValueError(f"Device {address} not found")
 
 
 def vm_start_pair(address):
@@ -175,6 +241,11 @@ def vm_kill(pid):
 def has_hid_uuid(host, address):
     props = host.call(vm_device_props, address)
     return props is not None and HID_UUID in props["UUIDs"]
+
+
+def services_resolved(host, address):
+    props = host.call(vm_device_props, address)
+    return props is not None and props["ServicesResolved"]
 
 
 def is_bonded(host, address):
@@ -238,3 +309,52 @@ def test_input_authorize_browse_cancelled(hosts):
         host0.agent.reply()
     finally:
         host1.call(vm_signal_bluetoothd, signal.SIGCONT)
+
+
+@host_config(
+    [BlockingAgent("NoInputNoOutput")],
+    # HidDevice first, so its bluetoothd is the one loaded
+    [HidDevice(), Agent("NoInputNoOutput")],
+)
+def test_input_authorize_blocked(hosts):
+    """
+    Blocking a device removes its input device. If an incoming HID
+    connection of the device is then authorized, it must be rejected and
+    not keep the HID host from accepting other connections.
+    """
+    host0, host1 = hosts
+
+    host1.agent.adapter_set("Pairable", True)
+    host1.agent.adapter_set("Discoverable", True)
+
+    host0.agent.adapter_method("StartDiscovery")
+    host0.agent.expect("org.bluez.Adapter1.StartDiscovery:reply")
+    wait_until(host0.agent.has_device, host1.bdaddr)
+    wait_until(has_hid_uuid, host0, host1.bdaddr)
+    host0.agent.adapter_method("StopDiscovery")
+    host0.agent.expect("org.bluez.Adapter1.StopDiscovery:reply")
+
+    host0.agent.device_method(host1.bdaddr, "Pair")
+    host0.agent.expect("org.bluez.Device1.Pair:reply")
+    wait_until(services_resolved, host0, host1.bdaddr)
+
+    # host1 is not trusted, so the interrupt channel is authorized
+    host1.hid_device.connect(host0.bdaddr)
+    event = host0.agent.expect("org.bluez.Agent1.AuthorizeService")
+    assert event.uuid.lower() == HID_UUID
+
+    host0.agent.block_and_accept(host1.bdaddr)
+    host0.agent.expect("org.freedesktop.DBus.Properties.Set:reply")
+
+    # Unblocking probes the input device again
+    host0.call(vm_set_blocked, host1.bdaddr, False)
+    wait_until(lambda: not host0.call(vm_device_props, host1.bdaddr)["Blocked"])
+
+    host1.hid_device.connect(host0.bdaddr)
+    wait_until(
+        lambda: host0.agent.get_event(block=False) is not None,
+        timeout=AUTHORIZE_TIMEOUT,
+    )
+    event = host0.agent.expect("org.bluez.Agent1.AuthorizeService")
+    assert event.uuid.lower() == HID_UUID
+    host0.agent.reply()
