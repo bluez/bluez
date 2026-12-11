@@ -332,6 +332,9 @@ Possible values for both Unicast and Broadcast:
 
 	Indicates configured transport latency (ms).
 
+	Not available for a Broadcast Sink, as the maximum transport latency
+	of a Broadcast Source is not sent over the air.
+
 :uint16 SDU:
 
 	Indicates configured maximum SDU.
@@ -357,6 +360,9 @@ Possible values for both Unicast and Broadcast:
 :byte Retransmissions:
 
 	Indicates configured retransmissions.
+
+	Not available for a Broadcast Sink, as the retransmissions of a
+	Broadcast Source are not sent over the air.
 
 boolean Desynchronized [readwrite, optional, CIS only, testing, experimental]
 `````````````````````````````````````````````````````````````````````````````
