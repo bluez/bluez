@@ -65,6 +65,15 @@ struct bt_asha_device {
 	unsigned int resume_id;
 };
 
+static void asha_request_interval(struct bt_asha_device *dev)
+{
+	btd_device_set_conn_param(dev->device,
+			0x0010 /* min interval = 1.25ms intervals => 20ms */,
+			0x0010 /* max interval = 1.25ms intervals => 20ms */,
+			0x000A /* 10 events' latency */,
+			0x0064 /* 1s timeout */);
+}
+
 static void asha_send_interval(struct bt_asha_device *asha_dev)
 {
 	uint32_t interval;
@@ -193,11 +202,7 @@ unsigned int bt_asha_device_start(struct bt_asha_device *asha_dev,
 {
 	int ret;
 
-	btd_device_set_conn_param(asha_dev->device,
-			0x0010 /* min interval = 1.25ms intervals => 20ms */,
-			0x0010 /* max interval = 1.25ms intervals => 20ms */,
-			0x000A /* 10 events' latency */,
-			0x0064 /* 1s timeout */);
+	asha_request_interval(asha_dev);
 
 	ret = asha_connect_socket(asha_dev, cb, user_data);
 
@@ -500,6 +505,7 @@ static int asha_source_accept(struct btd_service *service)
 		return -1;
 	}
 
+	asha_request_interval(asha_dev);
 	btd_service_connecting_complete(service, 0);
 
 	return 0;
