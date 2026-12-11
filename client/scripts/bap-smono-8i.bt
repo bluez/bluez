@@ -1,0 +1,41 @@
+#
+# Acceptor of a SMONO stream, audio configuration 8(i): a single device,
+# e.g. a headset, receiving stereo music on two CIS while sending mono
+# voice on one of them.
+#
+# Register a PAC Sink endpoint for Front Left and Front Right, and a PAC
+# Source endpoint for Front Left, both with LC3, then advertise so the
+# initiator can connect.
+#
+power on
+endpoint.register 00002bc9-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left and Front Right
+3
+# Supported Context: same as the contexts bluetoothctl registers with
+0x0fff
+# Context
+0x0fff
+# CIG: assigned automatically
+a
+# CIS: assigned automatically
+a
+endpoint.register 00002bcb-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left
+1
+# Supported Context: same as the contexts bluetoothctl registers with
+0x0fff
+# Context
+0x0fff
+# CIG: assigned automatically
+a
+# CIS: assigned automatically
+a
+advertise on

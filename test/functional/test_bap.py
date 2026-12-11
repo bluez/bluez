@@ -140,6 +140,9 @@ def pair_le(host0, ctl0, host1, ctl1, advertise=True, services=False):
 # Transport of the remote PAC Sink endpoint of a device
 TRANSPORT = r"Transport (/org/bluez/hci0/dev_{}/pac_sink\d+/fd\d+)"
 
+# Transport of the remote PAC Source endpoint of a device
+SOURCE_TRANSPORT = r"Transport (/org/bluez/hci0/dev_{}/pac_source\d+/fd\d+)"
+
 # What a command reports is printed as it runs, unlike what the peers
 # report over the air, so waiting the default timeout for it only makes
 # a failure slower
@@ -583,6 +586,96 @@ def test_bap_unicast_reconfigure_metadata(unicast_hosts, metadata):
     )
 
 
+PACS_UUID = "00001850-0000-1000-8000-00805f9b34fb"
+ASCS_UUID = "0000184e-0000-1000-8000-00805f9b34fb"
+
+
+def info(ctl, host, patterns):
+    """
+    Expect each of the given patterns in the info of host, listing it
+    again for each of them as an expect discards what it skips
+    """
+    for pattern in patterns:
+        ctl.send(f"info {host.bdaddr.upper()}\n")
+        expect_all(ctl, [rf"Device {host.bdaddr.upper()} \("])
+        expect_all(ctl, [pattern])
+
+
+@unicast_host_config
+def test_bap_unicast_discover(hosts):
+    host0, host1 = hosts
+
+    initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
+    acceptor = start_bluetoothctl(host1, "bap-sink-lc3.bt")
+
+    acceptor.send("advertise on\n")
+    acceptor.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+
+    initiator.send("scan on\n")
+    initiator.expect(f"Device {host1.bdaddr.upper()}")
+    info(initiator, host1, [r"\tPaired: no", r"\tConnected: no"])
+
+    initiator.send(f"pair {host1.bdaddr.upper()}\n")
+    pair_wait(
+        initiator,
+        acceptor,
+        [PAIRED, f"Device {host1.bdaddr.upper()} ServicesResolved: yes"],
+    )
+    initiator.send("scan off\n")
+
+    info(
+        initiator,
+        host1,
+        [
+            r"\tBonded: yes",
+            rf"UUID: .*\({PACS_UUID}\)",
+            rf"UUID: .*\({ASCS_UUID}\)",
+        ],
+    )
+
+
+def disconnect_reconnect(host0, host1, initiator, acceptor, by_acceptor):
+    """
+    Disconnect from either side, then have the initiator connect again
+    and check the transports are created again without pairing.
+    """
+    expect_transports(initiator, configured=True)
+    expect_transports(acceptor)
+
+    if by_acceptor:
+        acceptor.send(f"disconnect {host0.bdaddr.upper()}\n")
+    else:
+        initiator.send(f"disconnect {host1.bdaddr.upper()}\n")
+
+    expect_all(
+        initiator,
+        [
+            f"Device {host1.bdaddr.upper()} Connected: no",
+            r"DEL[^\r\n]*\] Transport /org/bluez/\S+/fd0",
+            r"DEL[^\r\n]*\] Transport /org/bluez/\S+/fd1",
+        ],
+    )
+    expect_all(acceptor, [f"Device {host0.bdaddr.upper()} Connected: no"])
+
+    initiator.send(f"connect {host1.bdaddr.upper()}\n")
+    expect_all(initiator, ["Connection successful"])
+
+    expect_transports(initiator, configured=True)
+    expect_transports(acceptor)
+
+    info(initiator, host1, [r"\tBonded: yes"])
+
+
+@unicast_host_config
+def test_bap_unicast_disconnect_acceptor(unicast_hosts):
+    disconnect_reconnect(*unicast_hosts, by_acceptor=True)
+
+
+@unicast_host_config
+def test_bap_unicast_disconnect_initiator(unicast_hosts):
+    disconnect_reconnect(*unicast_hosts, by_acceptor=False)
+
+
 # The initiator runs in testing mode, so its transports can be
 # desynchronized and each direction enabled on its own
 duplex_host_config = host_config(
@@ -592,6 +685,10 @@ duplex_host_config = host_config(
     ],
     [Bluetoothd(conf=BAP_CONF), Pexpect()],
 )
+
+
+# Properties reported by show_transport
+SHOW_PROPS = r"UUID|State|Desynchronized|QoS\.\w+|Configuration\.[\w ]+"
 
 
 def show_transport(ctl, path):
@@ -610,13 +707,18 @@ def show_transport(ctl, path):
     props = {}
     while True:
         idx, m = ctl.expect(
-            [r"Version \d", r"\t(UUID|State|Desynchronized): ([^\r\n]*)\r?\n"],
+            [r"Version \d", rf"\t({SHOW_PROPS}): ([^\r\n]*)\r?\n"],
             timeout=REPLY_TIMEOUT,
         )
         if idx == 0:
             return props
 
         props[m[0].decode("utf-8")] = m[1].decode("utf-8")
+
+
+def location(props):
+    """Audio location of a transport, from show_transport."""
+    return int(props["Configuration.Location"].split("(")[-1].rstrip(")"), 0)
 
 
 def show_state(ctl, path):
@@ -914,8 +1016,14 @@ BCAST_CODE = (
     "0x01 0x02 0x68 0x05 0x53 0xf1 0x41 0x5a " "0xa2 0x65 0xbb 0xaf 0xc6 0xea 0x03 0xb8"
 )
 
-BCAST_SOURCES = ["broadcast-source.bt", "broadcast-source-pbp.bt"]
-BCAST_IDS = ["lc3", "pbp"]
+# Audio configuration 14, a single BIS carrying both channels: with the
+# 16_2_1 preset, as a Public Broadcast, then with the 48_4_2 preset
+BCAST_SOURCES = [
+    "broadcast-source.bt",
+    "broadcast-source-pbp.bt",
+    "broadcast-source-ac14.bt",
+]
+BCAST_IDS = ["lc3", "pbp", "ac14-48_4_2"]
 
 broadcast_host_config = host_config(
     [Bluetoothd(conf=BAP_CONF), Pexpect()],
@@ -1066,6 +1174,83 @@ def test_bap_broadcast_earbuds_transport_acquire(hosts):
         )
 
 
+# QoS of the 48_4_2 broadcast preset, see LC3_QOS_48_4_2_B: 10 ms SDU
+# interval, 120 octets per channel, unframed, on LE 2M, 65 ms maximum
+# transport latency, 4 retransmissions and 40 ms presentation delay. The
+# broadcast is encrypted, see BCAST_CODE.
+BCAST_48_4_2_QOS = {
+    "QoS.Interval": 10000,
+    "QoS.SDU": 120,
+    "QoS.Framing": 0,
+    "QoS.PHY": 0x02,
+    "QoS.Encryption": 1,
+    "QoS.PresentationDelay": 40000,
+}
+BCAST_48_4_2_SOURCE_QOS = dict(
+    BCAST_48_4_2_QOS, **{"QoS.Latency": 65, "QoS.Retransmissions": 4}
+)
+
+
+def qos_values(props, keys):
+    """The given QoS properties of a transport, as integers."""
+    return {
+        key: int(props[key].split("(")[-1].rstrip(")"), 0) if key in props else None
+        for key in keys
+    }
+
+
+@broadcast_host_config
+def test_bap_broadcast_ac13_transport_acquire(hosts):
+    """
+    Audio configuration 13 to a single sink, e.g. a headband: the sink
+    takes both channels, so it syncs to both BIS of the BIG.
+    """
+    source, sink = start_broadcast(hosts, "broadcast-source-ac13.bt")
+
+    # The source configured each BIS with the preset
+    for bis in (0, 1):
+        props = show_transport(source, f"/org/bluez/hci0/pac_bcast0/fd{bis}")
+        assert qos_values(props, BCAST_48_4_2_SOURCE_QOS) == BCAST_48_4_2_SOURCE_QOS
+
+    _, m = sink.expect(CONFIGURED + BIS_TRANSPORT.format(1))
+    left = m[0].decode("utf-8")
+    _, m = sink.expect(CONFIGURED + BIS_TRANSPORT.format(2))
+    right = m[0].decode("utf-8")
+
+    # The sink reports the QoS of the broadcast it found, as given by the
+    # BIGInfo and the BASE: the maximum transport latency and number of
+    # retransmissions the source asked for are not advertised, so they
+    # are not checked
+    for path, loc in ((left, 1), (right, 2)):
+        props = show_transport(sink, path)
+        assert location(props) == loc, props
+        assert props["Configuration.Sampling Frequency"].startswith("48 Khz"), props
+        assert props["Configuration.Frame Length"].startswith("120 "), props
+        assert qos_values(props, BCAST_48_4_2_QOS) == BCAST_48_4_2_QOS
+
+    # Selecting the transports syncs to the BIG and starts acquiring them
+    sink.send(f"transport.select {left} {right}\n")
+    sink.expect(r"Enter bcode\[value/no\]:")
+    sink.send(f"{BCAST_CODE}\n")
+
+    # The sink only receives, SDUs of the size the source sends
+    acquired = r"Acquire successful: fd \d+ MTU 120:0\b"
+    expect_all(
+        sink,
+        [
+            acquired,
+            acquired,
+            f"Transport {left} State: active",
+            f"Transport {right} State: active",
+        ],
+    )
+
+    # The QoS is still the one of the broadcast once synchronized
+    for path in (left, right):
+        props = show_transport(sink, path)
+        assert qos_values(props, BCAST_48_4_2_QOS) == BCAST_48_4_2_QOS
+
+
 past_host_config = host_config(
     [Bluetoothd(conf=BAP_CONF), Pexpect()],
     [Bluetoothd(conf=BAP_CONF), Pexpect()],
@@ -1184,41 +1369,12 @@ def secure_connections(hosts, request):
         host.call(run, [btmgmt, "sc", request.param], check=True)
 
 
-@pytest.fixture
-def set_hosts(hosts, secure_connections):
+def pair_set(host0, host1, host2, initiator, left, right, extra=()):
     """
-    Initiator (host0) and two acceptors forming a coordinated set, one
-    taking the left channel (host1) and one the right (host2), paired
-    over LE.
+    Pair the members of a coordinated set, host1 and host2, from a clean
+    state, returning the groups matched by the pairing, by the transports
+    of the PAC Sink of each member, then by the extra patterns given.
     """
-    host0, host1, host2 = hosts
-
-    initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
-    left = start_bluetoothctl(host1, "bap-sink-lc3-left.bt")
-    right = start_bluetoothctl(host2, "bap-sink-lc3-right.bt")
-
-    # Every member has to be advertising before connecting, so the set
-    # can be resolved and the remaining members found. The acceptors
-    # advertise themselves, as they have to include the RSI.
-    #
-    # Matched before anything else is read from them, as an expect
-    # discards everything before what it matches.
-    left.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
-    right.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
-
-    # A previous test may have left everything in place, in which case
-    # there is nothing to set up and the transports are used as they
-    # are
-    transports = list_transports(initiator, (host1, host2))
-
-    if all(transports):
-        yield host0, host1, host2, initiator, left, right, transports
-        return
-
-    # Otherwise the setup starts from a clean state: a device kept from
-    # a previous test would already be paired, connected and part of
-    # the set, so none of the events waited for below would be
-    # reported again
     remove_device(initiator, host1)
     remove_device(initiator, host2)
     remove_device(left, host0)
@@ -1275,10 +1431,51 @@ def set_hosts(hosts, secure_connections):
             f"Device {host2.bdaddr.upper()} Bonded: yes",
             CONFIGURED + TRANSPORT.format(dev_addr(host1)),
             CONFIGURED + TRANSPORT.format(dev_addr(host2)),
-        ],
+        ]
+        + list(extra),
     )
 
-    transports = [m[0].decode("utf-8") for m in groups[-2:]]
+    return groups
+
+
+@pytest.fixture
+def set_hosts(hosts, secure_connections):
+    """
+    Initiator (host0) and two acceptors forming a coordinated set, one
+    taking the left channel (host1) and one the right (host2), paired
+    over LE.
+    """
+    host0, host1, host2 = hosts
+
+    initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
+    left = start_bluetoothctl(host1, "bap-sink-lc3-left.bt")
+    right = start_bluetoothctl(host2, "bap-sink-lc3-right.bt")
+
+    # Every member has to be advertising before connecting, so the set
+    # can be resolved and the remaining members found. The acceptors
+    # advertise themselves, as they have to include the RSI.
+    #
+    # Matched before anything else is read from them, as an expect
+    # discards everything before what it matches.
+    left.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+    right.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+
+    # A previous test may have left everything in place, in which case
+    # there is nothing to set up and the transports are used as they
+    # are
+    transports = list_transports(initiator, (host1, host2))
+
+    if all(transports):
+        yield host0, host1, host2, initiator, left, right, transports
+        return
+
+    # Otherwise the setup starts from a clean state: a device kept from
+    # a previous test would already be paired, connected and part of
+    # the set, so none of the events waited for below would be
+    # reported again
+    groups = pair_set(host0, host1, host2, initiator, left, right)
+
+    transports = [m[0].decode("utf-8") for m in groups[3:5]]
 
     yield host0, host1, host2, initiator, left, right, transports
 
@@ -1309,6 +1506,32 @@ def test_bap_unicast_set_transport_acquire(set_hosts):
         [acquired, acquired]
         + [f"Transport {transport} State: active" for transport in transports],
     )
+
+
+@set_host_config
+def test_bap_unicast_set_disconnect(set_hosts):
+    host0, host1, host2, initiator, left, right, transports = set_hosts
+
+    right.send(f"disconnect {host0.bdaddr.upper()}\n")
+    expect_all(
+        initiator,
+        [
+            f"Device {host2.bdaddr.upper()} Connected: no",
+            r"DEL[^\r\n]*\] " + TRANSPORT.format(dev_addr(host2)),
+        ],
+    )
+
+    # The other member keeps its transport
+    assert list_transports(initiator, (host1, host2)) == [transports[0], None]
+
+    initiator.send(f"connect {host2.bdaddr.upper()}\n")
+    expect_all(
+        initiator,
+        ["Connection successful", CONFIGURED + TRANSPORT.format(dev_addr(host2))],
+    )
+
+    # The member that came back is still part of the set
+    info(initiator, host2, [rf"\tSets.Key: /org/bluez/hci0/{SET_PATH}"])
 
 
 def discover_set(source_host, source, left_host, right_host):
@@ -1413,3 +1636,346 @@ def test_bass_past_earbuds_transport_acquire(hosts):
                 f"Transport {transport} State: active",
             ],
         )
+
+
+#
+# SMONO, audio configurations 8(i) and 8(ii): stereo music from the
+# initiator and mono voice from the acceptor at the same time
+#
+
+# QoS presets of the SMONO tests, with the SDU size each of them uses
+SMONO_PRESETS = {"16_2_1": "40", "32_2_1": "80"}
+
+
+@pytest.fixture(params=list(SMONO_PRESETS), ids=["16khz", "32khz"])
+def smono_preset(request):
+    return request.param
+
+
+def start_smono_initiator(host, preset):
+    """
+    Start the initiator with a PAC Source endpoint (ep0) and a PAC Sink
+    endpoint (ep1), both configured with the given preset.
+    """
+    initiator = start_bluetoothctl(host, "bap-smono-initiator.bt")
+    initiator.expect("Endpoint /local/endpoint/ep1 registered", timeout=REPLY_TIMEOUT)
+
+    for ep in ("ep0", "ep1"):
+        initiator.send(f"endpoint.presets /local/endpoint/{ep} {preset}\n")
+
+    return initiator
+
+
+def check_smono(acceptors, preset):
+    """
+    Check the streams of the acceptors, given as (ctl, transports) pairs,
+    form audio configuration 8: Front Left and Front Right received on a
+    CIS each, and Front Left sent over the CIS receiving Front Left.
+
+    Return the CIS each stream uses, keyed by (UUID, location).
+    """
+    streams = {}
+
+    for ctl, paths in acceptors:
+        for path in paths:
+            props = show_transport(ctl, path)
+            assert props["QoS.SDU"].endswith(f"({SMONO_PRESETS[preset]})"), props
+            uuid = PAC_SINK_UUID if PAC_SINK_UUID in props["UUID"] else PAC_SOURCE_UUID
+            streams[(uuid, location(props))] = (ctl, props["QoS.CIS"])
+
+    assert sorted(streams) == sorted(
+        [(PAC_SINK_UUID, 1), (PAC_SINK_UUID, 2), (PAC_SOURCE_UUID, 1)]
+    ), streams
+
+    # The voice is sent over the CIS receiving Front Left, of the same
+    # acceptor, while Front Right has a CIS of its own
+    assert streams[(PAC_SOURCE_UUID, 1)] == streams[(PAC_SINK_UUID, 1)]
+    assert streams[(PAC_SINK_UUID, 2)] != streams[(PAC_SINK_UUID, 1)]
+
+
+def acquire_all(initiator, transports, cis):
+    """
+    Acquire all the transports of the initiator: the CIS of the CIG are
+    only created once every one of them is ready.
+
+    The transports sharing a CIS are linked, so acquiring one of them
+    acquires the other one as well: a single acquisition is reported for
+    each CIS.
+    """
+    initiator.send(f"transport.acquire {' '.join(transports)}\n")
+
+    acquired = r"Acquire successful: fd \d+ MTU \d+:\d+"
+    expect_all(
+        initiator,
+        [acquired] * cis + [f"Transport {path} State: active" for path in transports],
+    )
+
+
+def acceptor_transports(ctl, count):
+    """The first count transports reported by an acceptor."""
+    paths = []
+    while len(paths) < count:
+        path = expect_all(ctl, [TRANSPORT_RE])[0][0].decode("utf-8")
+        if path not in paths:
+            paths.append(path)
+
+    return paths
+
+
+@unicast_host_config
+def test_bap_unicast_smono_8i(hosts, smono_preset):
+    host0, host1 = hosts
+
+    initiator = start_smono_initiator(host0, smono_preset)
+    acceptor = start_bluetoothctl(host1, "bap-smono-8i.bt")
+    acceptor.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+
+    pair_le(host0, initiator, host1, acceptor, advertise=False)
+
+    sink = TRANSPORT.format(dev_addr(host1))
+    source = SOURCE_TRANSPORT.format(dev_addr(host1))
+    groups = expect_all(
+        initiator, [CONFIGURED + sink, CONFIGURED + sink, CONFIGURED + source]
+    )
+    transports = [m[0].decode("utf-8") for m in groups]
+
+    check_smono([(acceptor, acceptor_transports(acceptor, 3))], smono_preset)
+
+    acquire_all(initiator, transports, cis=2)
+
+
+smono_set_host_config = host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+)
+
+
+@smono_set_host_config
+def test_bap_unicast_smono_8ii(hosts, smono_preset):
+    host0, host1, host2 = hosts
+
+    initiator = start_smono_initiator(host0, smono_preset)
+    left = start_bluetoothctl(host1, "bap-smono-8ii-left.bt")
+    right = start_bluetoothctl(host2, "bap-smono-8ii-right.bt")
+    left.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+    right.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+
+    groups = pair_set(
+        host0,
+        host1,
+        host2,
+        initiator,
+        left,
+        right,
+        extra=[CONFIGURED + SOURCE_TRANSPORT.format(dev_addr(host1))],
+    )
+    transports = [m[0].decode("utf-8") for m in groups[3:]]
+
+    check_smono(
+        [(left, acceptor_transports(left, 2)), (right, acceptor_transports(right, 1))],
+        smono_preset,
+    )
+
+    acquire_all(initiator, transports, cis=2)
+
+
+#
+# Unicast stream while the initiator scans for and receives reports from
+# a HID device over LE
+#
+
+concurrent_host_config = host_config(
+    [
+        Bluetoothd(conf=BAP_CONF + "\n[GATT]\nExportClaimedServices = read-write\n"),
+        Pexpect(),
+    ],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+)
+
+
+# Streams run alongside the HID device: stereo music to an acceptor on
+# two CIS, or a voice call to a headset with a microphone on a single
+# bidirectional CIS
+UNICAST_STREAMS = {
+    "music": ("bap-source-lc3.bt", "bap-sink-lc3.bt", 2),
+    "voice": ("bap-duplex-lc3.bt", "bap-duplex-lc3.bt", 1),
+}
+
+# HID devices, with the reports each of them notifies
+HID_DEVICES = ["keyboard", "mouse"]
+
+
+@concurrent_host_config
+@pytest.mark.parametrize("stream", list(UNICAST_STREAMS))
+@pytest.mark.parametrize("hid", HID_DEVICES)
+def test_bap_unicast_hog(hosts, stream, hid):
+    from .test_hog import (
+        LOCAL_REPORT,
+        MOUSE_REPORTS,
+        REPORTS,
+        enable_notifications,
+        expect_notification,
+        notify,
+    )
+    from .test_hog import pair_le as hog_pair_le
+    from .test_hog import spawn_bluetoothctl as hog_bluetoothctl
+
+    host0, host1, host2 = hosts
+
+    initiator_script, acceptor_script, cis = UNICAST_STREAMS[stream]
+    initiator = start_bluetoothctl(host0, initiator_script)
+    acceptor = start_bluetoothctl(host1, acceptor_script)
+    pair_le(host0, initiator, host1, acceptor)
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=cis)
+
+    # While streaming, discover and pair the HID device, then receive
+    # its reports
+    if hid == "mouse":
+        device_script, reports = "hog-mouse.bt", MOUSE_REPORTS
+    else:
+        device_script, reports = "hog-device.bt", REPORTS
+
+    device = hog_bluetoothctl(host2, device_script)
+    device.expect("Application registered", timeout=REPLY_TIMEOUT)
+    hog_pair_le(host0, initiator, host2, device)
+
+    enable_notifications(initiator, device, "2a4d", LOCAL_REPORT)
+
+    for report in reports:
+        notify(device, LOCAL_REPORT, report)
+        assert expect_notification(initiator) == report
+
+    # The stream is not disturbed
+    for path in transports:
+        assert show_state(initiator, path) == "active"
+
+
+@unicast_host_config
+def test_bap_unicast_power_cycle(unicast_hosts):
+    host0, host1, initiator, acceptor = unicast_hosts
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=2)
+
+    # Turning the initiator off drops the link and removes the streams
+    initiator.send("power off\n")
+    expect_all(
+        initiator,
+        [
+            f"Controller {host0.bdaddr.upper()} Powered: no",
+            r"DEL[^\r\n]*\] Transport /org/bluez/\S+/fd0",
+            r"DEL[^\r\n]*\] Transport /org/bluez/\S+/fd1",
+        ],
+    )
+    expect_all(acceptor, [f"Device {host0.bdaddr.upper()} Connected: no"])
+
+    # Once on again, the initiator reconnects to the acceptor it is bonded
+    # with as it advertises, and the streams are configured again
+    initiator.send("power on\n")
+    expect_all(
+        initiator,
+        [
+            f"Controller {host0.bdaddr.upper()} Powered: yes",
+            f"Device {host1.bdaddr.upper()} Connected: yes",
+        ],
+    )
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=2)
+
+
+@host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+)
+@pytest.mark.parametrize(
+    "source_script, num_bis",
+    [("broadcast-source.bt", 1), ("broadcast-source-ac13.bt", 2)],
+    ids=["1bis", "2bis-select-1"],
+)
+def test_bap_broadcast_restart(hosts, restart_bluetoothd, source_script, num_bis):
+    source_host, sink_host = hosts
+
+    def sync(sink):
+        """Sync to the first BIS only, returning all the transports."""
+        transports = []
+        for bis in range(1, num_bis + 1):
+            _, m = sink.expect(CONFIGURED + BIS_TRANSPORT.format(bis))
+            transports.append(m[0].decode("utf-8"))
+
+        sink.send(f"transport.select {transports[0]}\n")
+        sink.expect(r"Enter bcode\[value/no\]:")
+        sink.send(f"{BCAST_CODE}\n")
+        expect_all(sink, [ACQUIRED, f"Transport {transports[0]} State: active"])
+
+        return transports
+
+    source, sink = start_broadcast(hosts, source_script)
+    transports = sync(sink)
+
+    # Restart the stack of the source: the broadcast stops, so the sink
+    # loses the BIG and its transports go away, including those that
+    # were not selected
+    restart_bluetoothd(source_host)
+    expect_all(sink, [rf"DEL[^\r\n]*\] Transport {t}" for t in transports])
+
+    # The endpoint of bluetoothctl is gone with the daemon, so it is
+    # started again to broadcast, and the sink, still scanning, syncs to it
+    source.close()
+    source = start_bluetoothctl(source_host, source_script)
+    source.expect(ACQUIRED)
+
+    sync(sink)
+
+
+# The initiator also uses BR/EDR, e.g. a phone or computer streaming to
+# earbuds while discovering or being discovered by other devices
+DUAL_BAP_CONF = BAP_CONF.replace("ControllerMode = le\n", "")
+
+dual_host_config = host_config(
+    [Bluetoothd(conf=DUAL_BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(), Pexpect()],
+)
+
+
+@dual_host_config
+@pytest.mark.parametrize("role", ["inquiry", "inquiry-scan"])
+def test_bap_unicast_inquiry(hosts, role):
+    from .test_gap import discoverable, scan
+
+    host0, host1, host2 = hosts
+
+    initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
+    acceptor = start_bluetoothctl(host1, "bap-sink-lc3.bt")
+    pair_le(host0, initiator, host1, acceptor)
+
+    transports = list(expect_transports(initiator, configured=True))
+    acquire_all(initiator, transports, cis=2)
+
+    if role == "inquiry":
+        # While streaming, the initiator inquires for a discoverable host
+        discoverable(host2)
+        initiator.send("scan bredr\n")
+        expect_all(
+            initiator,
+            [
+                f"Controller {host0.bdaddr.upper()} Discovering: yes",
+                rf"NEW[^\r\n]*\] Device {host2.bdaddr.upper()}",
+            ],
+        )
+        initiator.send("scan off\n")
+    else:
+        # While streaming, the initiator is discoverable and found by a
+        # host inquiring for it
+        initiator.send("discoverable on\n")
+        expect_all(initiator, [f"Controller {host0.bdaddr.upper()} Discoverable: yes"])
+        other = scan(host2)
+        other.expect(rf"NEW[^\r\n]*\] Device {host0.bdaddr.upper()}")
+
+    for path in transports:
+        assert show_state(initiator, path) == "active"

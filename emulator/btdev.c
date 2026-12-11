@@ -143,6 +143,7 @@ struct le_per_adv {
 struct le_big {
 	struct btdev *dev;
 	uint8_t handle;
+	bool sync;
 	struct queue *bis;
 };
 
@@ -684,8 +685,23 @@ static void btdev_init_param(struct btdev *btdev)
 	btdev->country_code = 0x00;
 }
 
+static void le_big_terminate(struct btdev *dev, struct le_big *big,
+							uint8_t reason);
+static void le_pa_sync_lost(struct le_per_adv *pa);
+static bool match_remote(const void *data, const void *match_data);
+
+static bool match_big_broadcaster(const void *data, const void *match_data)
+{
+	const struct le_big *big = data;
+
+	return !big->sync;
+}
+
 static void btdev_reset(struct btdev *btdev)
 {
+	struct le_big *big;
+	int i;
+
 	/* FIXME: include here clearing of all states that should be
 	 * cleared upon HCI_Reset
 	 */
@@ -693,6 +709,23 @@ static void btdev_reset(struct btdev *btdev)
 	if (btdev->inquiry_id > 0) {
 		timeout_remove(btdev->inquiry_id);
 		btdev->inquiry_id = 0;
+	}
+
+	/* The receivers synchronized to a BIG of the broadcaster lose it */
+	while ((big = queue_find(btdev->le_big, match_big_broadcaster, NULL)))
+		le_big_terminate(btdev, big, BT_HCI_ERR_CONN_TIMEOUT);
+
+	/* As do the receivers synchronized to its periodic advertising */
+	for (i = 0; i < MAX_BTDEV_ENTRIES; i++) {
+		struct btdev *remote = btdev_list[i];
+		struct le_per_adv *pa;
+
+		if (!remote || remote == btdev)
+			continue;
+
+		while ((pa = queue_remove_if(remote->le_per_adv, match_remote,
+								btdev)))
+			le_pa_sync_lost(pa);
 	}
 
 	queue_remove_all(btdev->conns, NULL, NULL, conn_remove);
@@ -1041,7 +1074,7 @@ static bool inquiry_callback(void *user_data)
 		if (!btdev_list[i] || btdev_list[i] == btdev)
 			continue;
 
-		if (!(btdev_list[i]->scan_enable & 0x02))
+		if (!(btdev_list[i]->scan_enable & 0x01))
 			continue;
 
 		if (btdev->inquiry_mode == 0x02 &&
@@ -6283,7 +6316,8 @@ static int cmd_set_pa_enable(struct btdev *dev, const void *data, uint8_t len)
 		if (!remote || remote == dev)
 			continue;
 
-		if (dev->le_scan_enable &&
+		/* The receiver has to be scanning to synchronize */
+		if (dev->le_pa_enable && remote->le_scan_enable &&
 			queue_find(remote->le_per_adv, match_sync_handle,
 			UINT_TO_PTR(INV_HANDLE)))
 			le_pa_sync_estabilished(remote, dev,
@@ -7663,6 +7697,26 @@ static struct le_big *le_big_new(struct btdev *btdev, uint8_t handle)
 	return big;
 }
 
+/* Receivers already synchronized to the periodic advertising get the
+ * BIGInfo of a new BIG with the next periodic advertising report.
+ */
+static void send_big_info(struct btdev *dev)
+{
+	int i;
+
+	for (i = 0; i < MAX_BTDEV_ENTRIES; i++) {
+		struct btdev *remote = btdev_list[i];
+		struct le_per_adv *pa;
+
+		if (!remote || remote == dev)
+			continue;
+
+		pa = queue_find(remote->le_per_adv, match_remote, dev);
+		if (pa)
+			send_pa(remote, dev, 0, pa->sync_handle);
+	}
+}
+
 static int cmd_create_big_complete(struct btdev *dev, const void *data,
 							uint8_t len)
 {
@@ -7727,8 +7781,13 @@ done:
 
 	free(pdu);
 
+	if (!evt.status)
+		send_big_info(dev);
+
 	return 0;
 }
+
+
 static int cmd_create_big_test(struct btdev *dev, const void *data, uint8_t len)
 {
 	/* TODO */
@@ -7768,28 +7827,22 @@ static bool match_bis(const void *data, const void *match_data)
 	return queue_find(big->bis, NULL, conn);
 }
 
-static int cmd_term_big_complete(struct btdev *dev, const void *data,
-							uint8_t len)
+/* Terminate a BIG of the broadcaster, the synchronized receivers losing it */
+static void le_big_terminate(struct btdev *dev, struct le_big *big,
+							uint8_t reason)
 {
-	const struct bt_hci_cmd_le_term_big *cmd = data;
-	struct bt_hci_evt_le_big_terminate rsp;
-	struct le_big *big, *rbig;
+	struct le_big *rbig;
 	struct btdev_conn *conn;
 	struct btdev *remote = NULL;
 
-	memset(&rsp, 0, sizeof(rsp));
-	rsp.reason = cmd->reason;
-	rsp.handle = cmd->handle;
-
-	le_meta_event(dev, BT_HCI_EVT_LE_BIG_TERMINATE, &rsp, sizeof(rsp));
-
-	big = queue_find(dev->le_big, match_big_handle,
-			UINT_TO_PTR(cmd->handle));
-	if (!big)
-		return 0;
-
 	/* Cleanup existing connections */
 	while ((conn = queue_pop_head(big->bis))) {
+		/* The BIS may already be gone, e.g. removed along with the
+		 * connection of a receiver which reset.
+		 */
+		if (!queue_find(dev->conns, NULL, conn))
+			continue;
+
 		if (!conn->link) {
 			conn_remove(conn);
 			continue;
@@ -7806,7 +7859,7 @@ static int cmd_term_big_complete(struct btdev *dev, const void *data,
 			if (rbig) {
 				memset(&evt, 0, sizeof(evt));
 				evt.big_handle = rbig->handle;
-				evt.reason = cmd->reason;
+				evt.reason = reason;
 				le_meta_event(remote,
 						BT_HCI_EVT_LE_BIG_SYNC_LOST,
 						&evt, sizeof(evt));
@@ -7822,6 +7875,27 @@ static int cmd_term_big_complete(struct btdev *dev, const void *data,
 
 	queue_remove(dev->le_big, big);
 	le_big_free(big);
+}
+
+static int cmd_term_big_complete(struct btdev *dev, const void *data,
+							uint8_t len)
+{
+	const struct bt_hci_cmd_le_term_big *cmd = data;
+	struct bt_hci_evt_le_big_terminate rsp;
+	struct le_big *big;
+
+	memset(&rsp, 0, sizeof(rsp));
+	rsp.reason = cmd->reason;
+	rsp.handle = cmd->handle;
+
+	le_meta_event(dev, BT_HCI_EVT_LE_BIG_TERMINATE, &rsp, sizeof(rsp));
+
+	big = queue_find(dev->le_big, match_big_handle,
+			UINT_TO_PTR(cmd->handle));
+	if (!big)
+		return 0;
+
+	le_big_terminate(dev, big, cmd->reason);
 
 	return 0;
 }
@@ -7907,6 +7981,8 @@ static int cmd_big_create_sync_complete(struct btdev *dev, const void *data,
 					sizeof(pdu.ev));
 		return 0;
 	}
+
+	big->sync = true;
 
 	for (i = 0; i < cmd->num_bis; i++) {
 		conn = conn_link_bis(dev, remote, i);
@@ -8780,6 +8856,9 @@ done:
 	le_meta_event(dev, BT_HCI_EVT_LE_BIG_COMPLETE_V2, pdu, pdu_len);
 
 	free(pdu);
+
+	if (!evt.status)
+		send_big_info(dev);
 
 	return 0;
 }
