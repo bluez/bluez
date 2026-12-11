@@ -1886,3 +1886,47 @@ def test_bap_unicast_power_cycle(unicast_hosts):
 
     transports = list(expect_transports(initiator, configured=True))
     acquire_all(initiator, transports, cis=2)
+
+
+@host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+)
+@pytest.mark.parametrize(
+    "source_script, num_bis",
+    [("broadcast-source.bt", 1), ("broadcast-source-ac13.bt", 2)],
+    ids=["1bis", "2bis-select-1"],
+)
+def test_bap_broadcast_restart(hosts, restart_bluetoothd, source_script, num_bis):
+    source_host, sink_host = hosts
+
+    def sync(sink):
+        """Sync to the first BIS only, returning all the transports."""
+        transports = []
+        for bis in range(1, num_bis + 1):
+            _, m = sink.expect(CONFIGURED + BIS_TRANSPORT.format(bis))
+            transports.append(m[0].decode("utf-8"))
+
+        sink.send(f"transport.select {transports[0]}\n")
+        sink.expect(r"Enter bcode\[value/no\]:")
+        sink.send(f"{BCAST_CODE}\n")
+        expect_all(sink, [ACQUIRED, f"Transport {transports[0]} State: active"])
+
+        return transports
+
+    source, sink = start_broadcast(hosts, source_script)
+    transports = sync(sink)
+
+    # Restart the stack of the source: the broadcast stops, so the sink
+    # loses the BIG and its transports go away, including those that
+    # were not selected
+    restart_bluetoothd(source_host)
+    expect_all(sink, [rf"DEL[^\r\n]*\] Transport {t}" for t in transports])
+
+    # The endpoint of bluetoothctl is gone with the daemon, so it is
+    # started again to broadcast, and the sink, still scanning, syncs to it
+    source.close()
+    source = start_bluetoothctl(source_host, source_script)
+    source.expect(ACQUIRED)
+
+    sync(sink)
