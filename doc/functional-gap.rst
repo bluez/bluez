@@ -255,3 +255,22 @@ test_gap_rfcomm_power_cycle
 
 :Notes: As for test_gap_discoverable_power_cycle, the controller is
 	turned off with ``power off`` rather than **rfkill(8)**.
+
+test_gap_controller_mode[dual|bredr|le]
+---------------------------------------
+
+:Setup: One host, running `bluetoothd` with ``ControllerMode`` set to
+	the parameter, and `bluetoothctl`. As for every test, the controller
+	is powered on before `bluetoothd` starts, and may have been left in
+	another mode by a previous test.
+
+:Steps: ``mgmt.info``.
+
+:Expected: The current settings include ``br/edr`` and ``le`` with
+	``dual``, ``br/edr`` and not ``le`` with ``bredr``, and ``le`` and
+	not ``br/edr`` with ``le``.
+
+:Notes: BR/EDR can only be enabled or disabled while the controller is
+	powered off, so `bluetoothd` has to power it off to switch the
+	mode, which it did not do, leaving the controller in the mode it was
+	found in, e.g. BR/EDR enabled with ``ControllerMode = le``.
