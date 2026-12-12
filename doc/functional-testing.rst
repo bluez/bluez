@@ -268,6 +268,78 @@ test_adv_monitor_GHSA_hhgc_hfgf_8m4x
 	happens during the ``ADD_ADV_PATTERNS_MONITOR`` mgmt call, before
 	the monitor is activated. Marked ``sa``.
 
+test_input.py
+=============
+
+HID host (`profiles/input`) over BR/EDR. host1 acts as the HID device
+with the `HidDevice` plugin: it runs `bluetoothd` without the input
+plugin, registers a HID SDP record through
+``org.bluez.ProfileManager1.RegisterProfile`` and opens the HID
+channels with L2CAP sockets.
+
+test_input_authorize_browse_cancelled
+-------------------------------------
+
+:Setup: Two hosts, each with a ``NoInputNoOutput`` agent.
+
+	.. code-block::
+
+		+--------------------+                 +--------------------+
+		| host0              |      BR/EDR     | host1              |
+		| bluetoothd, agent  | --------------> | bluetoothd, agent  |
+		| HID host           |                 | HidDevice          |
+		|                    | <-------------- | HID record         |
+		+--------------------+   HID channels  +--------------------+
+
+:Steps:
+	1. host0 discovers host1 until it has the HID UUID from the EIR,
+	   which creates the input device.
+	2. host1's `bluetoothd` is stopped with ``SIGSTOP``.
+	3. A separate process on host0 calls ``org.bluez.Device1.Pair``.
+	   The kernels pair on their own, and host0's service discovery
+	   stays pending as host1 does not answer SDP.
+	4. host1 connects the HID control channel and starts connecting the
+	   interrupt channel, whose authorization waits for the service
+	   discovery.
+	5. The process that called ``Pair`` is killed, which cancels the
+	   service discovery.
+
+:Expected:
+	1. No agent request before step 5.
+	2. host0's agent receives ``org.bluez.Agent1.AuthorizeService`` for
+	   the HID UUID within 10 s of step 5.
+
+:Notes: Without the authorization, host0's input server keeps the
+	connection pending while the link is up and refuses every other
+	HID connection with "setup in progress".
+
+test_input_authorize_blocked
+----------------------------
+
+:Setup: As above, with host0's agent able to block a device and accept
+	its pending authorization in one go.
+
+:Steps:
+	1. host0 discovers host1, pairs with it and waits for
+	   ``ServicesResolved``. host1 is not trusted.
+	2. host1 connects the HID channels, and host0's agent receives
+	   ``org.bluez.Agent1.AuthorizeService``.
+	3. With host0's `bluetoothd` stopped, host0's agent sets
+	   ``Blocked`` on host1 and accepts the authorization, then
+	   `bluetoothd` is resumed.
+	4. host0 unblocks host1, and host1 connects the HID channels again.
+
+:Expected: host0's agent receives ``org.bluez.Agent1.AuthorizeService``
+	for the second connection within 10 s.
+
+:Notes: Blocking removes the input device and disconnects host1. The
+	disconnection cancels a pending authorization, so the accept has to
+	be handled first: stopping `bluetoothd` makes it read the ``Set``
+	and the reply together, and dispatch both before the disconnection.
+	The authorized connection then has no input device, and has to be
+	rejected rather than left pending, which would refuse the second
+	connection with "setup in progress".
+
 test_kernel_testers.py
 ======================
 

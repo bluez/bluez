@@ -183,6 +183,7 @@ static void auth_callback(DBusError *derr, void *user_data)
 	struct input_server *server = user_data;
 	struct confirm_data *confirm = server->confirm;
 	GError *err = NULL;
+	char addr[18];
 
 	if (derr) {
 		error("Access denied: %s", derr->message);
@@ -190,8 +191,11 @@ static void auth_callback(DBusError *derr, void *user_data)
 	}
 
 	if (!input_device_exists(&server->src, &confirm->dst) &&
-				!dev_is_sixaxis(&server->src, &confirm->dst))
-		return;
+				!dev_is_sixaxis(&server->src, &confirm->dst)) {
+		ba2str(&confirm->dst, addr);
+		error("Refusing connection from %s: unknown device", addr);
+		goto reject;
+	}
 
 	if (!bt_io_accept(confirm->io, connect_event_cb, server, NULL, &err)) {
 		error("bt_io_accept: %s", err->message);
