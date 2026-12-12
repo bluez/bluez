@@ -170,6 +170,7 @@ static const char *csip_options[] = {
 	"Encryption",
 	"Size",
 	"Rank",
+	"AutoAcceptMembers",
 	NULL
 };
 
@@ -1273,6 +1274,8 @@ static void parse_csis(GKeyFile *config)
 					0, UINT8_MAX);
 	parse_config_u8(config, "CSIS", "Rank", &btd_opts.csis.rank,
 					0, UINT8_MAX);
+	parse_config_bool(config, "CSIS", "AutoAcceptMembers",
+					&btd_opts.csis.auto_accept);
 }
 
 static bool parse_cs_role(GKeyFile *config, const char *group,
@@ -1540,6 +1543,7 @@ static void init_defaults(void)
 
 	btd_opts.advmon.rssi_sampling_period = 0xFF;
 	btd_opts.csis.encrypt = true;
+	btd_opts.csis.auto_accept = true;
 
 	btd_opts.defaults.bcs.role = 0x03;
 	btd_opts.defaults.bcs.cs_sync_ant_sel = 0xFF;
