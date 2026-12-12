@@ -39,6 +39,8 @@
 #include "src/profile.h"
 #include "src/service.h"
 #include "src/shared/util.h"
+#include "src/shared/att.h"
+#include "src/shared/gatt-client.h"
 
 #include "profiles/audio/asha.h"
 #include "profiles/audio/media.h"
@@ -63,7 +65,36 @@ struct bt_asha_device {
 	uint16_t imtu, omtu;
 
 	unsigned int resume_id;
+	unsigned int gatt_ready_id;
 };
+
+static void asha_request_interval(struct bt_asha_device *dev)
+{
+	btd_device_set_conn_param(dev->device,
+			0x0010 /* min interval = 1.25ms intervals => 20ms */,
+			0x0010 /* max interval = 1.25ms intervals => 20ms */,
+			0x000A /* 10 events' latency */,
+			0x0064 /* 1s timeout */);
+}
+
+static void asha_gatt_ready(bool success, uint8_t att_ecode, void *user_data)
+{
+	struct bt_asha_device *dev = user_data;
+
+	dev->gatt_ready_id = 0;
+
+	if (success)
+		asha_request_interval(dev);
+}
+
+static void asha_cancel_gatt_ready(struct bt_asha_device *dev)
+{
+	if (!dev->gatt_ready_id)
+		return;
+
+	bt_gatt_client_ready_unregister(dev->asha->client, dev->gatt_ready_id);
+	dev->gatt_ready_id = 0;
+}
 
 static void asha_send_interval(struct bt_asha_device *asha_dev)
 {
@@ -193,11 +224,8 @@ unsigned int bt_asha_device_start(struct bt_asha_device *asha_dev,
 {
 	int ret;
 
-	btd_device_set_conn_param(asha_dev->device,
-			0x0010 /* min interval = 1.25ms intervals => 20ms */,
-			0x0010 /* max interval = 1.25ms intervals => 20ms */,
-			0x000A /* 10 events' latency */,
-			0x0064 /* 1s timeout */);
+	if (bt_gatt_client_is_ready(asha_dev->asha->client))
+		asha_request_interval(asha_dev);
 
 	ret = asha_connect_socket(asha_dev, cb, user_data);
 
@@ -403,6 +431,7 @@ static void asha_source_device_remove(struct btd_service *service)
 		return;
 	}
 
+	asha_cancel_gatt_ready(asha_dev);
 	bt_asha_free(asha_dev->asha);
 	g_free(asha_dev);
 }
@@ -500,6 +529,14 @@ static int asha_source_accept(struct btd_service *service)
 		return -1;
 	}
 
+	/* Cached services can be accepted before discovery finishes. */
+	client = asha_dev->asha->client;
+	if (bt_gatt_client_is_ready(client))
+		asha_request_interval(asha_dev);
+	else
+		asha_dev->gatt_ready_id = bt_gatt_client_ready_register(client,
+					asha_gatt_ready, asha_dev, NULL);
+
 	btd_service_connecting_complete(service, 0);
 
 	return 0;
@@ -520,6 +557,7 @@ static int asha_source_disconnect(struct btd_service *service)
 		return -1;
 	}
 
+	asha_cancel_gatt_ready(asha_dev);
 	asha_source_endpoint_unregister(asha_dev);
 	bt_asha_reset(asha_dev->asha);
 
