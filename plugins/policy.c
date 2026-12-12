@@ -382,7 +382,8 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 		if (data->ct_timer > 0) {
 			timeout_remove(data->ct_timer);
 			data->ct_timer = 0;
-		} else if (btd_service_get_state(controller) !=
+		} else if (!policy_has_audio_profile(dev) &&
+					btd_service_get_state(controller) !=
 						BTD_SERVICE_STATE_DISCONNECTED)
 			policy_disconnect(data, controller);
 		break;
@@ -566,7 +567,8 @@ static void source_cb(struct btd_service *service,
 		if (data->tg_timer > 0) {
 			timeout_remove(data->tg_timer);
 			data->tg_timer = 0;
-		} else if (btd_service_get_state(target) !=
+		} else if (!policy_has_audio_profile(dev) &&
+					btd_service_get_state(target) !=
 						BTD_SERVICE_STATE_DISCONNECTED)
 			policy_disconnect(data, target);
 		break;
