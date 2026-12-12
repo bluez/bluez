@@ -4505,6 +4505,17 @@ static void target_destroy(struct avrcp *session)
 	g_free(target);
 }
 
+static void session_disconnect_service(struct btd_service *service, int err)
+{
+	if (!service)
+		return;
+
+	if (btd_service_get_state(service) == BTD_SERVICE_STATE_CONNECTING)
+		btd_service_connecting_complete(service, err);
+	else
+		btd_service_disconnecting_complete(service, 0);
+}
+
 static void session_destroy(struct avrcp *session, int err)
 {
 	struct avrcp_server *server = session->server;
@@ -4519,20 +4530,9 @@ static void session_destroy(struct avrcp *session, int err)
 						session->svc_complete_id);
 
 	service = btd_device_get_service(session->dev, AVRCP_TARGET_UUID);
-	if (service != NULL) {
-		if (session->control_id == 0)
-			btd_service_connecting_complete(service, err);
-		else
-			btd_service_disconnecting_complete(service, 0);
-	}
-
+	session_disconnect_service(service, err);
 	service = btd_device_get_service(session->dev, AVRCP_REMOTE_UUID);
-	if (service != NULL) {
-		if (session->control_id == 0)
-			btd_service_connecting_complete(service, err);
-		else
-			btd_service_disconnecting_complete(service, 0);
-	}
+	session_disconnect_service(service, err);
 
 	if (session->browsing_timer > 0)
 		timeout_remove(session->browsing_timer);
