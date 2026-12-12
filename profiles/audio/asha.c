@@ -66,6 +66,7 @@ struct bt_asha_device {
 
 	unsigned int resume_id;
 	unsigned int gatt_ready_id;
+	bool att_phy_requested;
 };
 
 static void asha_request_interval(struct bt_asha_device *dev)
@@ -77,14 +78,36 @@ static void asha_request_interval(struct bt_asha_device *dev)
 			0x0064 /* 1s timeout */);
 }
 
+static bool asha_request_att_phy(struct bt_asha_device *dev)
+{
+	struct bt_att *att = bt_gatt_client_get_att(dev->asha->client);
+	uint32_t phys = BT_PHY_LE_2M_TX | BT_PHY_LE_2M_RX;
+	int fd = bt_att_get_fd(att);
+
+	if (fd < 0)
+		return false;
+
+	if (setsockopt(fd, SOL_BLUETOOTH, BT_PHY, &phys, sizeof(phys)) < 0) {
+		DBG("Could not request LE 2M on ATT: %s", strerror(errno));
+		return false;
+	}
+
+	return true;
+}
+
 static void asha_gatt_ready(bool success, uint8_t att_ecode, void *user_data)
 {
 	struct bt_asha_device *dev = user_data;
 
 	dev->gatt_ready_id = 0;
 
-	if (success)
-		asha_request_interval(dev);
+	if (!success)
+		return;
+
+	if (!dev->att_phy_requested && !dev->io)
+		dev->att_phy_requested = asha_request_att_phy(dev);
+
+	asha_request_interval(dev);
 }
 
 static void asha_cancel_gatt_ready(struct bt_asha_device *dev)
@@ -138,8 +161,6 @@ static void connect_cb(GIOChannel *io, GError *err, gpointer user_data)
 	struct connect_data *conn_data = user_data;
 	struct bt_asha_device *asha_dev = conn_data->asha_dev;
 	GError *gerr = NULL;
-	uint32_t phys;
-	int fd;
 
 	if (err) {
 		error("%s", err->message);
@@ -157,14 +178,17 @@ static void connect_cb(GIOChannel *io, GError *err, gpointer user_data)
 		g_error_free(gerr);
 	}
 
-	/*
-	 * Allow LE 2M with LE 1M fallback. Older kernels may lack BT_PHY.
-	 */
-	phys = BT_PHY_LE_1M_TX | BT_PHY_LE_1M_RX |
-			BT_PHY_LE_2M_TX | BT_PHY_LE_2M_RX;
-	fd = g_io_channel_unix_get_fd(io);
-	if (setsockopt(fd, SOL_BLUETOOTH, BT_PHY, &phys, sizeof(phys)) < 0)
-		DBG("Could not set LE 2M PHY preference: %s", strerror(errno));
+	/* Fall back to the CoC if ATT did not accept the request. */
+	if (!asha_dev->att_phy_requested) {
+		int fd = g_io_channel_unix_get_fd(io);
+		uint32_t phys = BT_PHY_LE_1M_TX | BT_PHY_LE_1M_RX |
+				BT_PHY_LE_2M_TX | BT_PHY_LE_2M_RX;
+
+		if (setsockopt(fd, SOL_BLUETOOTH, BT_PHY, &phys,
+							sizeof(phys)) < 0)
+			DBG("Could not set CoC PHY preference: %s",
+							strerror(errno));
+	}
 
 	asha_dev->io = io;
 
@@ -528,6 +552,8 @@ static int asha_source_accept(struct btd_service *service)
 			asha_dev)) {
 		return -1;
 	}
+
+	asha_dev->att_phy_requested = asha_request_att_phy(asha_dev);
 
 	/* Cached services can be accepted before discovery finishes. */
 	client = asha_dev->asha->client;
