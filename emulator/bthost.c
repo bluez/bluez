@@ -4536,6 +4536,12 @@ void bthost_send_rfcomm_data(struct bthost *bthost, uint16_t handle,
 	if (!rcconn)
 		return;
 
+	if (len > 0x7fff) {
+		bthost_debug(bthost,
+			"RFCOMM error: length %u > 32767, not sent", len);
+		return;
+	}
+
 	if (len > 127)
 		uih_len = len + sizeof(struct rfcomm_cmd) + sizeof(uint8_t);
 	else
@@ -4549,10 +4555,13 @@ void bthost_send_rfcomm_data(struct bthost *bthost, uint16_t handle,
 	hdr->address = RFCOMM_ADDR(1, channel * 2);
 	hdr->control = RFCOMM_CTRL(RFCOMM_UIH, 0);
 	if (len > 127) {
-		hdr->length  = RFCOMM_LEN16(cpu_to_le16(sizeof(*hdr) + len));
+		uint16_t encoded_len = RFCOMM_LEN16(len);
+
+		hdr->length = encoded_len & 0xff;
+		uih_frame[sizeof(*hdr)] = encoded_len >> 8;
 		memcpy(uih_frame + sizeof(*hdr) + 1, data, len);
 	} else {
-		hdr->length  = RFCOMM_LEN8(sizeof(*hdr) + len);
+		hdr->length = RFCOMM_LEN8(len);
 		memcpy(uih_frame + sizeof(*hdr), data, len);
 	}
 
