@@ -51,6 +51,7 @@
 #define PROMPT_OFF	"Waiting to connect to bluetoothd..."
 
 static DBusConnection *dbus_conn;
+static unsigned int wait_notice_id;
 
 static GDBusProxy *agent_manager;
 static char *auto_register_agent = NULL;
@@ -111,8 +112,18 @@ static void setup_standard_input(void)
 	bt_shell_attach(fileno(stdin));
 }
 
+static void cancel_wait_notice(void)
+{
+	if (!wait_notice_id)
+		return;
+
+	timeout_remove(wait_notice_id);
+	wait_notice_id = 0;
+}
+
 static void connect_handler(DBusConnection *connection, void *user_data)
 {
+	cancel_wait_notice();
 	bt_shell_set_prompt(PROMPT_ON, COLOR_BLUE);
 }
 
@@ -4202,8 +4213,21 @@ static void client_ready(GDBusClient *client, void *user_data)
 
 static bool timeout_quit(void *user_data)
 {
+	cancel_wait_notice();
+
+	if (bt_shell_get_env("NON_INTERACTIVE"))
+		fprintf(stderr,
+			"Timed out waiting for bluetoothd to be ready\n");
+
 	mainloop_exit_failure();
 	return true;
+}
+
+static bool wait_notice(void *user_data)
+{
+	wait_notice_id = 0;
+	fprintf(stderr, "%s\n", PROMPT_OFF);
+	return false;
 }
 
 int main(int argc, char *argv[])
@@ -4276,6 +4300,10 @@ int main(int argc, char *argv[])
 	if (timeout > 0)
 		timeout_id = timeout_add(timeout * 1000, timeout_quit, NULL,
 						NULL);
+
+	if (bt_shell_get_env("NON_INTERACTIVE"))
+		wait_notice_id = timeout_add(1000, wait_notice, NULL, NULL);
+
 	g_dbus_client_set_ready_watch(client, client_ready, &timeout_id);
 	status = bt_shell_run();
 
