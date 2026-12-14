@@ -1346,6 +1346,14 @@ static void append_io_qos(DBusMessageIter *dict, struct bt_bap_io_qos *qos)
 	dict_append_entry(dict, "Retransmissions", DBUS_TYPE_BYTE, &qos->rtn);
 }
 
+static void append_bcast_sink_io_qos(DBusMessageIter *dict,
+					struct bt_bap_io_qos *qos)
+{
+	dict_append_entry(dict, "Interval", DBUS_TYPE_UINT32, &qos->interval);
+	dict_append_entry(dict, "SDU", DBUS_TYPE_UINT16, &qos->sdu);
+	dict_append_entry(dict, "PHY", DBUS_TYPE_BYTE, &qos->phys);
+}
+
 static gboolean get_ucast_qos(const GDBusPropertyTable *property,
 					DBusMessageIter *iter, void *data)
 {
@@ -1695,7 +1703,14 @@ static gboolean get_bcast_qos(const GDBusPropertyTable *property,
 	dict_append_entry(&dict, "PresentationDelay", DBUS_TYPE_UINT32,
 					&bap->qos.bcast.delay);
 
-	append_io_qos(&dict, &bap->qos.bcast.io_qos);
+	/* The retransmissions and maximum transport latency a Broadcast
+	 * Source sets up its BIG with are not sent over the air.
+	 */
+	if (!strcmp(media_endpoint_get_uuid(transport->endpoint),
+						BAA_SERVICE_UUID))
+		append_bcast_sink_io_qos(&dict, &bap->qos.bcast.io_qos);
+	else
+		append_io_qos(&dict, &bap->qos.bcast.io_qos);
 
 	dbus_message_iter_close_container(iter, &dict);
 
