@@ -202,3 +202,48 @@ test_a2dp_open_collision
 	The policy plugin only retries A2DP for devices which also have
 	AVRCP, which is why `bluetoothd` on host1 is left with its AVRCP
 	records.
+
+test_a2dp_inquiry
+-----------------
+
+:Setup: As in `SETUP`_, with a third host running `bluetoothctl` with
+	``client/scripts/gap-discoverable.bt``, see **functional-gap(7)**.
+
+:Steps:
+	1. Pair, connect and acquire the transport, as in
+	   test_a2dp_transport_acquire.
+	2. Central: ``scan bredr``, while streaming.
+	3. Central: ``scan off``, then ``transport.show <transport>``.
+
+:Expected:
+	1. The transport moves to ``State: active``.
+	2. ``Device <host2 bdaddr>`` is reported.
+	3. The transport is still ``State: active``.
+
+test_a2dp_hog
+-------------
+
+:Setup: As in `SETUP`_, with the central also running `bluetoothd` with
+	``ExportClaimedServices = read-write``, and a third host running
+	`bluetoothctl` with ``client/scripts/hog-device.bt`` and
+	``ControllerMode = le``, see **functional-hog(7)**.
+
+:Steps:
+	1. Pair, connect and acquire the transport, as in
+	   test_a2dp_transport_acquire.
+	2. Central: ``agent NoInputNoOutput`` and ``default-agent``, then
+	   ``scan on`` and ``pair <host2 bdaddr>`` once found, while
+	   streaming.
+	3. Central: ``gatt.select-attribute 2a4d`` and ``gatt.notify on``.
+	4. host2 notifies the keyboard reports of test_hog[no-sci].
+	5. Central: ``transport.show <transport>``.
+
+:Expected:
+	1. The transport moves to ``State: active``.
+	2. ``Pairing successful`` and ``ServicesResolved: yes``.
+	3. ``Notify started``.
+	4. Each report is notified to the central, in order.
+	5. The transport is still ``State: active``.
+
+:Notes: Checks a HID device can be discovered, paired and used over LE
+	while an A2DP stream runs over BR/EDR.
