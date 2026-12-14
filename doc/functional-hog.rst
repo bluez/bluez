@@ -290,3 +290,27 @@ test_hog_idle
 :Notes: Checks an idle HID device stays connected and its reports are
 	still received once it is used again, e.g. a keyboard nobody types
 	on for a while.
+
+test_hog_restart[keyboard|mouse]
+--------------------------------
+
+:Setup: As for test_hog[no-sci], with ``client/scripts/hog-device.bt``,
+	a keyboard, or ``hog-mouse.bt``, a mouse, on host1.
+
+:Steps:
+	1. As steps 1 to 7 of test_hog[no-sci], or test_hog_mouse.
+	2. Restart `bluetoothd` on host0, as ``systemctl restart bluetooth``
+	   would: stop it and start it again with the same configuration
+	   and state directory.
+	3. host0: ``gatt.select-attribute 2a4d`` and ``gatt.notify on``.
+	4. host1 notifies the same reports again.
+
+:Expected:
+	1. As for test_hog[no-sci].
+	2. ``Device <host1 bdaddr> Connected: no``, then host0 connects to
+	   the HID device again on its own, as it is bonded and still
+	   advertising, and ``ServicesResolved: yes``.
+	3. ``Notify started``. The HID device does not report the
+	   notifications being enabled again, as it keeps them enabled for
+	   its bonded host.
+	4. Each report is notified to host0, in order.
