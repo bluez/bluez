@@ -495,7 +495,7 @@ def test_a2dp_inquiry(hosts):
     expect_active(source, transport)
 
 
-@host_config(
+hog_host_config = host_config(
     [
         Bluetoothd(conf="[GATT]\nExportClaimedServices = read-write\n"),
         Pexpect(),
@@ -503,14 +503,23 @@ def test_a2dp_inquiry(hosts):
     [Bluetoothd(), Pexpect()],
     [Bluetoothd(conf="[General]\nControllerMode = le\n"), Pexpect()],
 )
-def test_a2dp_hog(hosts):
-    from .test_hog import (
-        LOCAL_REPORT,
-        REPORTS,
-        enable_notifications,
-        expect_notification,
-        notify,
-    )
+
+
+def default_agent(ctl):
+    """Make the agent of bluetoothctl one pairing Just Works."""
+    ctl.send("agent off\n")
+    ctl.expect("Agent unregistered")
+    ctl.send("agent NoInputNoOutput\n")
+    ctl.expect("Agent registered")
+    ctl.send("default-agent\n")
+    ctl.expect("Default agent request successful")
+
+
+def a2dp_hog(hosts):
+    """
+    Stream from host0 to host1, then, while streaming, pair host0 with a
+    HID device, host2, over LE and receive its reports.
+    """
     from .test_hog import pair_le as hog_pair_le
     from .test_hog import spawn_bluetoothctl as hog_bluetoothctl
 
@@ -524,24 +533,71 @@ def test_a2dp_hog(hosts):
     source.expect("Connection successful")
     transport = acquire(source)
 
-    # While streaming, pair with a HID device over LE and receive its
-    # reports. The source has no auto agent, so it is given one to pair
-    # Just Works.
-    source.send("agent off\n")
-    source.expect("Agent unregistered")
-    source.send("agent NoInputNoOutput\n")
-    source.expect("Agent registered")
-    source.send("default-agent\n")
-    source.expect("Default agent request successful")
+    # The source has no auto agent, so it is given one to pair Just Works
+    default_agent(source)
 
     device = hog_bluetoothctl(host2, "hog-device.bt")
     device.expect("Application registered")
     hog_pair_le(host0, source, host2, device)
 
-    enable_notifications(source, device, "2a4d", LOCAL_REPORT)
+    return source, sink, device, transport
+
+
+def expect_reports(source, device):
+    from .test_hog import LOCAL_REPORT, REPORTS, expect_notification, notify
 
     for report in REPORTS:
         notify(device, LOCAL_REPORT, report)
         assert expect_notification(source) == report
+
+
+@hog_host_config
+def test_a2dp_hog(hosts):
+    from .test_hog import LOCAL_REPORT, enable_notifications
+
+    source, sink, device, transport = a2dp_hog(hosts)
+
+    enable_notifications(source, device, "2a4d", LOCAL_REPORT)
+    expect_reports(source, device)
+
+    expect_active(source, transport)
+
+
+@host_config(
+    [
+        Bluetoothd(conf="[GATT]\nExportClaimedServices = read-write\n"),
+        Pexpect(),
+    ],
+    [Bluetoothd(), Pexpect()],
+    [Bluetoothd(conf="[General]\nControllerMode = le\n"), Pexpect()],
+)
+def test_a2dp_hog_restart(hosts, restart_bluetoothd):
+    from .test_hog import LOCAL_REPORT, enable_notifications
+
+    host0, host1, host2 = hosts
+
+    source, sink, device, transport = a2dp_hog(hosts)
+    enable_notifications(source, device, "2a4d", LOCAL_REPORT)
+    expect_reports(source, device)
+
+    # Restart the stack of the source: both links are dropped, and the
+    # HID device, bonded and still advertising, is connected again
+    restart_bluetoothd(host0)
+    source.expect(f"Device {host1.bdaddr.upper()} Connected: no")
+    source.expect(f"Device {host2.bdaddr.upper()} ServicesResolved: yes")
+
+    # The endpoints of bluetoothctl are gone with the daemon, so it is
+    # started again to register them, and the source connects again
+    source.close()
+    source = start_bluetoothctl(host0, "a2dp-source-sbc.bt")
+    source.send(f"connect {host1.bdaddr}\n")
+    source.expect("Connection successful")
+    transport = acquire(source)
+
+    # The HID device keeps the notifications enabled for its bonded host
+    source.send("gatt.select-attribute 2a4d\n")
+    source.send("gatt.notify on\n")
+    source.expect("Notify started")
+    expect_reports(source, device)
 
     expect_active(source, transport)
