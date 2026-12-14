@@ -2343,7 +2343,7 @@ static const struct option main_options[] = {
 	{ "dbus-session", no_argument,  NULL, 's' },
 	{ "unix",    optional_argument, NULL, 'u' },
 	{ "daemon",  optional_argument, NULL, 'd' },
-	{ "emulator", no_argument,      NULL, 'l' },
+	{ "emulator", optional_argument, NULL, 'l' },
 	{ "monitor", no_argument,       NULL, 'm' },
 	{ "qemu",    required_argument, NULL, 'q' },
 	{ "qemu-host-cpu", no_argument, NULL, 'H' },
