@@ -685,6 +685,7 @@ struct iso_client_data {
 	bool bcast;
 	bool past;
 	bool rpa;
+	bool static_addr;
 	bool defer;
 	bool disconnect;
 	bool ts;
@@ -2287,6 +2288,28 @@ static const struct iso_client_data bcast_enc_16_2_1_recv = {
 	.big = true,
 };
 
+static const struct iso_client_data bcast_enc_16_2_1_recv_static = {
+	.qos = QOS_IN_ENC_16_2_1,
+	.expect_err = 0,
+	.recv = &send_16_2_1,
+	.bcast = true,
+	.server = true,
+	.big = true,
+	.static_addr = true,
+};
+
+static const struct iso_client_data bcast_enc_16_2_1_recv_defer_static = {
+	.qos = QOS_IN_ENC_16_2_1,
+	.expect_err = 0,
+	.defer = true,
+	.recv = &send_16_2_1,
+	.bcast = true,
+	.server = true,
+	.listen_bind = true,
+	.big = true,
+	.static_addr = true,
+};
+
 static const struct iso_client_data bcast_16_2_1_recv_defer = {
 	.qos = QOS_IN_16_2_1,
 	.expect_err = 0,
@@ -2743,6 +2766,9 @@ static void setup_mic_len(struct test_data *data, uint8_t mic_len)
 				hook_big_mic_len, data);
 }
 
+/* Static random address, most significant bits set, little endian */
+static const uint8_t static_addr[] = { 0x55, 0x44, 0x33, 0x22, 0x11, 0xc0 };
+
 static void setup_powered(const void *test_data)
 {
 	struct test_data *data = tester_get_data();
@@ -2764,6 +2790,17 @@ static void setup_powered(const void *test_data)
 
 	mgmt_send(data->mgmt, MGMT_OP_SET_LE, data->mgmt_index,
 				sizeof(param), param, NULL, NULL, NULL);
+
+	/* An LE only controller uses its static address as identity */
+	if (isodata && isodata->static_addr) {
+		unsigned char off[] = { 0x00 };
+
+		mgmt_send(data->mgmt, MGMT_OP_SET_BREDR, data->mgmt_index,
+				sizeof(off), off, NULL, NULL, NULL);
+		mgmt_send(data->mgmt, MGMT_OP_SET_STATIC_ADDRESS,
+				data->mgmt_index, sizeof(static_addr),
+				static_addr, NULL, NULL, NULL);
+	}
 
 	if (isodata && isodata->rpa) {
 		const uint8_t params[] = { 0x01,
@@ -4362,6 +4399,12 @@ static int listen_iso_sock(struct test_data *data, uint8_t num)
 	bacpy(&addr->iso_bdaddr, (void *) src);
 	addr->iso_bdaddr_type = BDADDR_LE_PUBLIC;
 
+	/* The identity address of the controller is its static address */
+	if (isodata->static_addr) {
+		bacpy(&addr->iso_bdaddr, (void *) static_addr);
+		addr->iso_bdaddr_type = BDADDR_LE_RANDOM;
+	}
+
 	if (isodata->bcast) {
 		struct hciemu_client *client;
 
@@ -5766,6 +5809,16 @@ int main(int argc, char *argv[])
 							&bcast_enc_16_2_1_recv,
 							setup_powered,
 							test_bcast_recv);
+
+	test_iso("ISO Broadcaster Receiver Static Address - Success",
+					&bcast_enc_16_2_1_recv_static,
+					setup_powered,
+					test_bcast_recv);
+
+	test_iso("ISO Broadcaster Receiver Defer Static Address - Success",
+					&bcast_enc_16_2_1_recv_defer_static,
+					setup_powered,
+					test_bcast_recv_defer);
 	test_iso("ISO Broadcaster Receiver Defer - Success",
 						&bcast_16_2_1_recv_defer,
 						setup_powered,
