@@ -1,0 +1,4 @@
+# Observe discovery started by a second client on the same controller:
+# bluetoothctl --timeout 5 scan bredr
+power on
+show

@@ -237,6 +237,30 @@ def test_gap_discovery(hosts):
 
 
 @gap_host_config
+def test_gap_timed_scan(hosts):
+    host0, host1 = hosts
+
+    peer = discoverable(host1)
+    observer = spawn_bluetoothctl(host0, "scan-observer.bt")
+    expect(observer, r"\tDiscovering: no", timeout=REPLY_TIMEOUT)
+
+    # The scanner exits on timeout. A separate client observes the end
+    # of discovery without issuing scan off itself.
+    start = time.monotonic()
+    scanner = host0.pexpect.spawn(
+        [find_exe("client", "bluetoothctl"), "--timeout", "5", "scan", "bredr"]
+    )
+    expect(observer, f"Controller {addr(host0)} Discovering: yes", timeout=5)
+    expect(scanner, new_device(host1), timeout=5)
+    expect(observer, f"Controller {addr(host0)} Discovering: no", timeout=10)
+    assert time.monotonic() - start >= 5, "Discovery stopped before timeout"
+
+    # The peer is still discoverable when the local session ends.
+    peer.send("show\n")
+    expect(peer, r"\tDiscoverable: yes", timeout=REPLY_TIMEOUT)
+
+
+@gap_host_config
 def test_gap_discoverable_power_cycle(hosts):
     host0, host1 = hosts
 
