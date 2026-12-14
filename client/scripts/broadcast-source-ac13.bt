@@ -1,0 +1,40 @@
+power on
+#
+#
+# Broadcast Source, audio configuration 13: stereo music on two BIS, one
+# per channel, with the 48_4_2 preset, e.g. to a headband syncing to both
+# or to a pair of earbuds syncing to one each.
+#
+endpoint.register 00001852-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left and Front Right
+3
+# Supported Context: Media
+4
+#
+# Front Left on BIS 1 of BIG 1
+endpoint.config /org/bluez/hci0/pac_bcast0 /local/endpoint/ep0 48_4_2
+# BIG
+1
+# BIS: assigned automatically
+a
+# Sync factor: automatic
+a
+# Channel location: Front Left
+1
+# Metadata: Streaming Audio Contexts, Media
+0x03 0x02 0x04 0x00
+#
+# Front Right on BIS 2 of the same BIG
+endpoint.config /org/bluez/hci0/pac_bcast0 /local/endpoint/ep0 48_4_2
+1
+a
+a
+2
+0x03 0x02 0x04 0x00
+#
+# Acquire both transports, which starts the broadcast
+transport.acquire /org/bluez/hci0/pac_bcast0/fd0 /org/bluez/hci0/pac_bcast0/fd1

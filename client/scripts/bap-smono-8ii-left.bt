@@ -1,0 +1,42 @@
+#
+# Left member of a coordinated set acceptor of a SMONO stream, audio
+# configuration 8(ii): e.g. the left earbud, receiving music for Front
+# Left and sending mono voice over the same CIS.
+#
+# Register a PAC Sink and a PAC Source endpoint for Front Left, both with
+# LC3, then advertise with the RSI of the set so the initiator can find
+# the other member.
+#
+power on
+endpoint.register 00002bc9-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left
+1
+# Supported Context: same as the contexts bluetoothctl registers with
+0x0fff
+# Context
+0x0fff
+# CIG: assigned automatically
+a
+# CIS: assigned automatically
+a
+endpoint.register 00002bcb-0000-1000-8000-00805f9b34fb 0x06
+# Auto Accept: accept the configuration chosen by the peer
+y
+# Max Transports: no limit
+a
+# Locations: Front Left
+1
+# Supported Context: same as the contexts bluetoothctl registers with
+0x0fff
+# Context
+0x0fff
+# CIG: assigned automatically
+a
+# CIS: assigned automatically
+a
+advertise.rsi on
+advertise on
