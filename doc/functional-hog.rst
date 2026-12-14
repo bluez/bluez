@@ -271,6 +271,25 @@ test_hog_discovery
 	the connection to the HID device being dropped or its reports
 	lost.
 
+test_hog_mouse_inquiry
+----------------------
+
+:Setup: As for test_hog_mouse, with host0 in dual mode. A third host,
+	host2, runs `bluetoothd` with ``ControllerMode = bredr``.
+
+:Steps:
+	1. Pair the mouse and enable Report notifications as in
+	   test_hog_mouse.
+	2. On host2 start `bluetoothctl` with
+	   ``client/scripts/gap-discoverable.bt``.
+	3. On host0 run ``scan bredr``. Once host2 is found, send the
+	   reports of test_hog_mouse from host1.
+	4. On host0 run ``show``, ``scan off`` and ``info <host1 bdaddr>``.
+
+:Expected: host0 finds host2 and receives every mouse report in order.
+	``show`` still reports ``Discovering: yes``. After inquiry stops,
+	the mouse remains connected.
+
 test_hog_idle
 -------------
 
