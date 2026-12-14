@@ -1954,8 +1954,15 @@ smono_set_host_config = host_config(
 )
 
 
-@smono_set_host_config
-def test_bap_unicast_smono_8ii(hosts, smono_preset):
+def check_smono_set(left, right, preset):
+    members = [
+        (left, acceptor_transports(left, 2)),
+        (right, acceptor_transports(right, 1)),
+    ]
+    check_smono(members, preset)
+
+
+def stream_smono_set(hosts, smono_preset):
     host0, host1, host2 = hosts
 
     initiator = start_smono_initiator(host0, smono_preset)
@@ -1975,12 +1982,14 @@ def test_bap_unicast_smono_8ii(hosts, smono_preset):
     )
     transports = [m[0].decode("utf-8") for m in groups[3:]]
 
-    check_smono(
-        [(left, acceptor_transports(left, 2)), (right, acceptor_transports(right, 1))],
-        smono_preset,
-    )
-
+    check_smono_set(left, right, smono_preset)
     acquire_all(initiator, transports, cis=2)
+    return initiator, left, right, transports
+
+
+@smono_set_host_config
+def test_bap_unicast_smono_8ii(hosts, smono_preset):
+    stream_smono_set(hosts, smono_preset)
 
 
 #
@@ -2097,6 +2106,83 @@ def test_bap_unicast_power_cycle(unicast_hosts):
 
     transports = list(expect_transports(initiator, configured=True))
     acquire_all(initiator, transports, cis=2)
+
+
+SET_PRESETS = {"48_3_2": (7500, 90, 75), "24_2_2": (10000, 60, 95)}
+
+
+def acquire_set(initiator, paths, preset):
+    """Check the channels and negotiated QoS of an AC 6(ii) set."""
+    interval, sdu, latency = SET_PRESETS[preset]
+    expected = {
+        "QoS.Interval": interval,
+        "QoS.SDU": sdu,
+        "QoS.Latency": latency,
+        "QoS.Retransmissions": 13,
+    }
+
+    left, right = [show_transport(initiator, path) for path in paths]
+    assert left["QoS.CIG"] == right["QoS.CIG"]
+    assert left["QoS.CIS"] != right["QoS.CIS"]
+    for channel, props in enumerate((left, right), 1):
+        assert location(props) == channel, props
+        assert qos_values(props, expected) == expected, props
+
+    acquire_all(initiator, paths, cis=2)
+
+
+def stream_set(host0, host1, host2, preset):
+    initiator, left, right = start_set(host0, host1, host2)
+    initiator.send(f"endpoint.presets /local/endpoint/ep0 {preset}\n")
+    groups = pair_set(host0, host1, host2, initiator, left, right)
+    paths = [m[0].decode("utf-8") for m in groups[3:5]]
+    acquire_set(initiator, paths, preset)
+    return initiator, left, right, paths
+
+
+def cycle_set(hosts, initiator, left, right, paths):
+    """Return the reconfigured transports in the original channel order."""
+    host0, host1, host2 = hosts
+
+    initiator.send("power off\n")
+    expect_all(
+        initiator,
+        [f"Controller {host0.bdaddr.upper()} Powered: no"]
+        + [rf"DEL[^\r\n]*\] Transport {path}" for path in paths],
+    )
+    for member in (left, right):
+        expect_all(member, [f"Device {host0.bdaddr.upper()} Connected: no"])
+
+    # Both members reconnect without another pair or connect command.
+    members = (host1, host2)
+    patterns = [CONFIGURED + TRANSPORT.format(dev_addr(h)) for h in members]
+    if any("/pac_source" in path for path in paths):
+        patterns.append(CONFIGURED + SOURCE_TRANSPORT.format(dev_addr(host1)))
+
+    initiator.send("power on\n")
+    groups = expect_all(
+        initiator,
+        [f"Controller {host0.bdaddr.upper()} Powered: yes"]
+        + [f"Device {h.bdaddr.upper()} Connected: yes" for h in members]
+        + patterns,
+    )
+    return [m[0].decode("utf-8") for m in groups[3:]]
+
+
+@set_host_config
+@pytest.mark.parametrize("preset", list(SET_PRESETS))
+def test_bap_unicast_set_power_cycle(hosts, preset):
+    initiator, left, right, paths = stream_set(*hosts, preset)
+    paths = cycle_set(hosts, initiator, left, right, paths)
+    acquire_set(initiator, paths, preset)
+
+
+@smono_set_host_config
+def test_bap_unicast_smono_power_cycle(hosts):
+    initiator, left, right, paths = stream_smono_set(hosts, "32_1_1")
+    paths = cycle_set(hosts, initiator, left, right, paths)
+    check_smono_set(left, right, "32_1_1")
+    acquire_all(initiator, paths, cis=2)
 
 
 def broadcast_restart(hosts, restart_bluetoothd, source_script, num_bis):
