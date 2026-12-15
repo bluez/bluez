@@ -1707,6 +1707,28 @@ def test_bap_unicast_set_disconnect(set_hosts):
     info(initiator, host2, [rf"\tSets.Key: /org/bluez/hci0/{SET_PATH}"])
 
 
+@set_host_config
+def test_bap_unicast_set_disconnect_both(set_hosts):
+    host0, host1, host2, initiator, left, right, transports = set_hosts
+
+    for member, host in ((left, host1), (right, host2)):
+        # Stop advertising so the bonded initiator cannot reconnect.
+        member.send("advertise off\n")
+        expect_all(member, ["Advertising object unregistered"])
+        member.send(f"disconnect {host0.bdaddr.upper()}\n")
+        expect_all(
+            initiator,
+            [
+                f"Device {host.bdaddr.upper()} Connected: no",
+                r"DEL[^\r\n]*\] " + TRANSPORT.format(dev_addr(host)),
+            ],
+        )
+
+    assert list_transports(initiator, (host1, host2)) == [None, None]
+    for host in (host1, host2):
+        info(initiator, host, [r"\tConnected: no", r"\tBonded: yes"])
+
+
 def discover_set(source_host, source, left_host, right_host):
     """
     Scan until both members of the set have been found.
