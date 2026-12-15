@@ -1833,6 +1833,7 @@ static const GDBusPropertyTable transport_asha_properties[] = {
 };
 #endif /* HAVE_ASHA */
 
+#ifdef HAVE_HFP
 static const GDBusPropertyTable transport_hfp_properties[] = {
 	{ "Device", "o", get_device },
 	{ "Endpoint", "o", get_endpoint, NULL, endpoint_exists },
@@ -1841,6 +1842,7 @@ static const GDBusPropertyTable transport_hfp_properties[] = {
 	{ "State", "s", get_state },
 	{ }
 };
+#endif /* HAVE_HFP */
 
 #ifdef HAVE_A2DP
 static void transport_a2dp_destroy(void *data)
