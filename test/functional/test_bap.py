@@ -2253,6 +2253,49 @@ def test_bap_broadcast_restart_two_sinks(hosts, restart_bluetoothd):
 # earbuds while discovering or being discovered by other devices
 DUAL_BAP_CONF = BAP_CONF.replace("ControllerMode = le\n", "")
 
+
+dual_set_host_config = host_config(
+    [Bluetoothd(conf=DUAL_BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+    [Bluetoothd(conf="[General]\nControllerMode = bredr\n"), Pexpect()],
+)
+
+
+@dual_set_host_config
+def test_bap_unicast_set_discovery_bredr(hosts):
+    from .test_gap import discoverable, new_device, scan_off
+
+    host0, host1, host2, host3 = hosts
+    initiator, left, right = start_set(host0, host1, host2)
+
+    # Discover both members over LE before switching to BR/EDR inquiry.
+    initiator.send("scan le\n")
+    expect_all(
+        initiator,
+        [
+            f"Controller {host0.bdaddr.upper()} Discovering: yes",
+            new_device(host1),
+            new_device(host2),
+        ],
+    )
+    scan_off(host0, initiator)
+
+    discoverable(host3)
+    initiator.send("scan bredr\n")
+    expect_all(
+        initiator,
+        [
+            f"Controller {host0.bdaddr.upper()} Discovering: yes",
+            new_device(host3),
+        ],
+    )
+    scan_off(host0, initiator)
+
+    for peer in (host1, host2, host3):
+        info(initiator, peer, [r"\tPaired: no"])
+
+
 dual_host_config = host_config(
     [Bluetoothd(conf=DUAL_BAP_CONF), Pexpect()],
     [Bluetoothd(conf=BAP_CONF), Pexpect()],
@@ -2263,8 +2306,6 @@ dual_host_config = host_config(
 @dual_host_config
 @pytest.mark.parametrize("role", ["inquiry", "inquiry-scan"])
 def test_bap_unicast_inquiry(hosts, role):
-    from .test_gap import discoverable, scan
-
     host0, host1, host2 = hosts
 
     initiator = start_bluetoothctl(host0, "bap-source-lc3.bt")
@@ -2273,26 +2314,43 @@ def test_bap_unicast_inquiry(hosts, role):
 
     transports = list(expect_transports(initiator, configured=True))
     acquire_all(initiator, transports, cis=2)
+    check_inquiry(host0, initiator, host2, role, transports)
+
+
+@dual_set_host_config
+@pytest.mark.parametrize("role", ["inquiry", "inquiry-scan"])
+def test_bap_unicast_set_inquiry(hosts, role):
+    host0, host1, host2, host3 = hosts
+    initiator, left, right, paths = stream_set(host0, host1, host2, "48_3_2")
+    check_inquiry(host0, initiator, host3, role, paths)
+
+
+def check_inquiry(host0, initiator, peer, role, transports):
+    from .test_gap import discoverable, new_device, scan, scan_off
 
     if role == "inquiry":
         # While streaming, the initiator inquires for a discoverable host
-        discoverable(host2)
+        discoverable(peer)
         initiator.send("scan bredr\n")
         expect_all(
             initiator,
             [
                 f"Controller {host0.bdaddr.upper()} Discovering: yes",
-                rf"NEW[^\r\n]*\] Device {host2.bdaddr.upper()}",
+                new_device(peer),
             ],
         )
-        initiator.send("scan off\n")
+        scan_off(host0, initiator)
     else:
         # While streaming, the initiator is discoverable and found by a
         # host inquiring for it
         initiator.send("discoverable on\n")
-        expect_all(initiator, [f"Controller {host0.bdaddr.upper()} Discoverable: yes"])
-        other = scan(host2)
-        other.expect(rf"NEW[^\r\n]*\] Device {host0.bdaddr.upper()}")
+        expect_all(
+            initiator,
+            [f"Controller {host0.bdaddr.upper()} Discoverable: yes"],
+        )
+        other = scan(peer)
+        other.expect(new_device(host0))
+        scan_off(peer, other)
 
     for path in transports:
         assert show_state(initiator, path) == "active"
