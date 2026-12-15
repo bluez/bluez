@@ -357,6 +357,38 @@ def test_hog_discovery(hosts):
     expect(ctl, r"\tConnected: yes", timeout=REPLY_TIMEOUT)
 
 
+@host_config(
+    [Bluetoothd(conf=HOG_CONF.replace("ControllerMode = le\n", "")), Pexpect()],
+    [Bluetoothd(conf=HOG_CONF), Pexpect()],
+    [Bluetoothd(conf="[General]\nControllerMode = bredr\n"), Pexpect()],
+)
+def test_hog_mouse_inquiry(hosts):
+    from .test_gap import discoverable, new_device, scan_off
+
+    host0, host1, host2 = hosts
+    ctl, mouse = hog_connect(host0, host1, "hog-mouse.bt")
+    discoverable(host2)
+
+    ctl.send("scan bredr\n")
+    expect_all(
+        ctl,
+        [
+            f"Controller {host0.bdaddr.upper()} Discovering: yes",
+            new_device(host2),
+        ],
+    )
+
+    for report in MOUSE_REPORTS:
+        notify(mouse, LOCAL_REPORT, report)
+        assert expect_notification(ctl) == report
+
+    ctl.send("show\n")
+    expect(ctl, r"\tDiscovering: yes", timeout=REPLY_TIMEOUT)
+    scan_off(host0, ctl)
+    ctl.send(f"info {host1.bdaddr.upper()}\n")
+    expect(ctl, r"\tConnected: yes", timeout=REPLY_TIMEOUT)
+
+
 # How long the HID device stays idle, with the link up and nothing to
 # report, e.g. a keyboard nobody types on
 IDLE_TIME = 10
