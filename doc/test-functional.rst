@@ -604,8 +604,8 @@ test_a2dp_disconnect_during_setconf          Disconnecting while SetConfiguratio
 test_a2dp_reconnect_pending_disconnect       Reconnecting while the peer has not processed the disconnection
 test_a2dp_open_collision                     Both sides send AVDTP_OPEN for the same stream
 test_a2dp_inquiry                            A2DP stream unaffected by BR/EDR inquiry
-test_a2dp_hog                                A2DP stream unaffected by pairing and using a HoG device
-test_a2dp_hog_restart                        A2DP and HoG reconnected after a bluetoothd restart
+test_a2dp_hog                                SBC with HoG keyboard or mouse
+test_a2dp_hog_restart                        SBC and HoG after a daemon restart
 ============================================ =====================================================================
 
 test_adv_monitor.py
@@ -661,6 +661,7 @@ test_bap_unicast_power_cycle                 Unicast stream re-established after
 test_bap_unicast_inquiry                     Unicast stream unaffected by BR/EDR inquiry or inquiry scan
 test_bap_unicast_desync                      Duplex transports desynchronized by the initiator
 test_bap_unicast_clear_cached                Cached duplex configuration cleared
+test_bap_unicast_duplex_preset               Voice QoS on a bidirectional CIS
 test_bap_unicast_duplex_enable_one           Only one direction of a duplex stream enabled
 test_bap_unicast_duplex_switch               Duplex stream switched between directions
 test_bap_unicast_duplex_disable_one          One direction of a duplex stream disabled
@@ -676,8 +677,13 @@ test_bass_past_transport_acquire             Broadcast Assistant transfers the b
 test_bap_unicast_set_transport_created       Unicast streams to the members of a coordinated set
 test_bap_unicast_set_transport_acquire       The transports of a coordinated set can be acquired
 test_bap_unicast_set_disconnect              One set member disconnects and is reconnected
+test_bap_unicast_set_disconnect_both         Both members disconnect in turn
+test_bap_unicast_set_discovery_bredr         LE set followed by BR/EDR inquiry
+test_bap_unicast_set_inquiry                 Inquiry with two active members
+test_bap_unicast_set_power_cycle             Set reconnects with the same QoS
 test_bap_unicast_smono_8i                    SMONO, audio configuration 8(i), at 16 and 32 kHz
 test_bap_unicast_smono_8ii                   SMONO, audio configuration 8(ii), at 16 and 32 kHz
+test_bap_unicast_smono_power_cycle           SMONO set after a power cycle
 test_bass_past_earbuds_transport_acquire     Broadcast Assistant transfers the broadcast to two earbuds
 ============================================ =====================================================================
 
@@ -737,6 +743,7 @@ Test                                         Description
 test_gap_adapter_identity                    Controller address, name and alias
 test_gap_adapter_power                       Controller powered off and on
 test_gap_discovery                           BR/EDR discovery of a discoverable host
+test_gap_timed_scan                          Discovery ends on scanner timeout
 test_gap_discoverable_power_cycle            Host not found while powered off, found again once on
 test_gap_pair_remove                         BR/EDR pairing, then removing the device
 test_gap_rfcomm_transfer                     RFCOMM data transfer with rctest
@@ -755,6 +762,7 @@ Test                                         Description
 test_hog                                     HoG keyboard reports, with or without SCI support
 test_hog_mouse                               HoG mouse reports
 test_hog_discovery                           HoG keyboard reports received while scanning
+test_hog_mouse_inquiry                       Mouse reports during BR/EDR inquiry
 test_hog_idle                                HoG reports still received after the device is idle
 test_hog_restart                             HoG keyboard or mouse reconnected after a bluetoothd restart
 ============================================ =====================================================================
