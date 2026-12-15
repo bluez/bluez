@@ -726,7 +726,7 @@ def show_state(ctl, path):
 
 
 @pytest.fixture
-def duplex_hosts(hosts):
+def duplex_hosts(hosts, request):
     """
     Initiator (host0) and acceptor (host1) each with a local PAC Sink and
     PAC Source endpoint for a single location, paired over LE, with a
@@ -741,6 +741,9 @@ def duplex_hosts(hosts):
 
     initiator = start_bluetoothctl(host0, "bap-duplex-lc3.bt")
     acceptor = start_bluetoothctl(host1, "bap-duplex-lc3.bt")
+
+    if hasattr(request, "param"):
+        set_duplex_preset(initiator, request.param)
 
     pair_le(host0, initiator, host1, acceptor)
 
@@ -772,6 +775,45 @@ def duplex_hosts(hosts):
     source = by_uuid[PAC_SOURCE_UUID]
 
     yield initiator, acceptor, to_sink, from_source, sink, source
+
+
+def set_duplex_preset(initiator, preset):
+    initiator.expect(
+        "Endpoint /local/endpoint/ep1 registered",
+        timeout=REPLY_TIMEOUT,
+    )
+    for ep in ("ep0", "ep1"):
+        initiator.send(f"endpoint.presets /local/endpoint/{ep} {preset}\n")
+
+
+@duplex_host_config
+@pytest.mark.parametrize(
+    "duplex_hosts, interval, sdu, latency",
+    [("16_2_1", 10000, 40, 10), ("32_1_1", 7500, 60, 8)],
+    indirect=["duplex_hosts"],
+    ids=["16_2_1", "32_1_1"],
+)
+def test_bap_unicast_duplex_preset(duplex_hosts, interval, sdu, latency):
+    initiator, acceptor, to_sink, from_source, sink, source = duplex_hosts
+    expected = {
+        "QoS.Interval": interval,
+        "QoS.SDU": sdu,
+        "QoS.Latency": latency,
+        "QoS.Retransmissions": 2,
+    }
+    peers = ((initiator, (to_sink, from_source)), (acceptor, (sink, source)))
+    for ctl, paths in peers:
+        output, mic = [show_transport(ctl, path) for path in paths]
+        assert output["QoS.CIG"] == mic["QoS.CIG"]
+        assert output["QoS.CIS"] == mic["QoS.CIS"]
+        for props in (output, mic):
+            assert qos_values(props, expected) == expected, props
+
+    # The two directions are linked. Acquiring one starts both.
+    initiator.send(f"transport.acquire {to_sink}\n")
+    for ctl, paths in peers:
+        active = [f"Transport {p} State: active" for p in paths]
+        expect_all(ctl, [ACQUIRED] + active)
 
 
 def desync(initiator, to_sink, from_source):
@@ -1774,11 +1816,18 @@ def test_bass_past_earbuds_transport_acquire(hosts):
 # initiator and mono voice from the acceptor at the same time
 #
 
-# QoS presets of the SMONO tests, with the SDU size each of them uses
-SMONO_PRESETS = {"16_2_1": "40", "32_2_1": "80"}
+# Expected SDU interval (us) and SDU size (octets) for each LC3 preset
+SMONO_PRESETS = {
+    "16_2_1": (10000, 40),
+    "32_2_1": (10000, 80),
+    "32_1_1": (7500, 60),
+}
 
 
-@pytest.fixture(params=list(SMONO_PRESETS), ids=["16khz", "32khz"])
+@pytest.fixture(
+    params=list(SMONO_PRESETS),
+    ids=["16khz", "32khz", "32khz-7.5ms"],
+)
 def smono_preset(request):
     return request.param
 
@@ -1789,10 +1838,7 @@ def start_smono_initiator(host, preset):
     endpoint (ep1), both configured with the given preset.
     """
     initiator = start_bluetoothctl(host, "bap-smono-initiator.bt")
-    initiator.expect("Endpoint /local/endpoint/ep1 registered", timeout=REPLY_TIMEOUT)
-
-    for ep in ("ep0", "ep1"):
-        initiator.send(f"endpoint.presets /local/endpoint/{ep} {preset}\n")
+    set_duplex_preset(initiator, preset)
 
     return initiator
 
@@ -1805,12 +1851,14 @@ def check_smono(acceptors, preset):
 
     Return the CIS each stream uses, keyed by (UUID, location).
     """
+    interval, sdu = SMONO_PRESETS[preset]
+    expected = {"QoS.Interval": interval, "QoS.SDU": sdu}
     streams = {}
 
     for ctl, paths in acceptors:
         for path in paths:
             props = show_transport(ctl, path)
-            assert props["QoS.SDU"].endswith(f"({SMONO_PRESETS[preset]})"), props
+            assert qos_values(props, expected) == expected, props
             uuid = PAC_SINK_UUID if PAC_SINK_UUID in props["UUID"] else PAC_SOURCE_UUID
             streams[(uuid, location(props))] = (ctl, props["QoS.CIS"])
 

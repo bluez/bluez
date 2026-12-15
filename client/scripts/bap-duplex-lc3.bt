@@ -5,6 +5,10 @@ power on
 # Left only, e.g. a headset with a microphone in a voice call. Run on
 # both sides: the device that pairs is the initiator.
 #
+# To select the 7.5 ms voice preset, run on the initiator before pairing:
+# endpoint.presets /local/endpoint/ep0 32_1_1
+# endpoint.presets /local/endpoint/ep1 32_1_1
+#
 endpoint.register 00002bc9-0000-1000-8000-00805f9b34fb 0x06
 # Auto Accept: accept the configuration chosen by the peer
 y
