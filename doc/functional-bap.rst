@@ -238,8 +238,8 @@ while it also scans for and pairs with a HoG keyboard, as in
 host0 runs `bluetoothd` with ``ExportClaimedServices = read-write`` in
 the ``[GATT]`` section, as for the HID host of **functional-hog(7)**.
 
-test_bap_unicast_hog[keyboard|mouse-music|voice]
--------------------------------------------------
+test_bap_unicast_hog[keyboard|mouse-music|voice|voice-32]
+---------------------------------------------------------
 
 :Setup: As above, with either stream:
 
@@ -250,6 +250,9 @@ test_bap_unicast_hog[keyboard|mouse-music|voice]
 	``voice``
 		``client/scripts/bap-duplex-lc3.bt`` on both: a voice call on
 		a single bidirectional CIS, see `DUPLEX UNICAST`_.
+	``voice-32``
+		As for ``voice``, selecting 32_1_1 on both initiator
+		endpoints before pairing as in test_bap_unicast_duplex_preset.
 
 	and either HID device on host2: ``client/scripts/hog-device.bt``,
 	a keyboard, or ``hog-mouse.bt``, a mouse, see **functional-hog(7)**.
@@ -272,7 +275,8 @@ test_bap_unicast_hog[keyboard|mouse-music|voice]
 	3. ``Pairing successful`` and ``ServicesResolved: yes``.
 	4. ``Notify started``.
 	5. Each report is notified to the initiator, in order.
-	6. All the transports are still ``State: active``.
+	6. All the transports are still ``State: active``. For ``voice-32``
+	   both directions report ``QoS.Interval`` 7500 and ``QoS.SDU`` 60.
 
 :Notes: Checks scanning, connecting a second device and HID traffic
 	run alongside an established CIS stream without disturbing it.
@@ -378,6 +382,25 @@ UUID of the local PAC of the ASE of each transport.
 	(``00002bcb-0000-1000-8000-00805f9b34fb``) with LC3, both with
 	Front Left as their only location, so a single CIS carries both
 	directions. The host that pairs is the initiator.
+
+test_bap_unicast_duplex_preset[16_2_1|32_1_1]
+---------------------------------------------
+
+:Setup: As above, with the endpoints registered but before pairing.
+
+:Steps:
+	1. On the initiator select the same preset for both endpoints,
+	   e.g. ``endpoint.presets /local/endpoint/ep0 32_1_1`` and
+	   ``endpoint.presets /local/endpoint/ep1 32_1_1``.
+	2. Pair over LE and run ``transport.show <transport>`` on both
+	   hosts for each direction.
+	3. Initiator: ``transport.acquire <remote sink transport>``.
+
+:Expected: The two directions share a CIG and CIS. On both hosts
+	``QoS.Interval``, ``QoS.SDU``, ``QoS.Latency`` and
+	``QoS.Retransmissions`` are 10000, 40, 10 and 2 for 16_2_1 or
+	7500, 60, 8 and 2 for 32_1_1. Each host reports an acquisition
+	and both linked transports become active.
 
 test_bap_unicast_desync
 -----------------------
@@ -1099,6 +1122,82 @@ test_bap_unicast_set_disconnect
 	without the rest of the set being affected, as when one earbud is
 	put back in its case.
 
+test_bap_unicast_set_disconnect_both
+------------------------------------
+
+:Setup: As for test_bap_unicast_set_transport_created.
+
+:Steps:
+	1. Left member: ``advertise off``, then
+	   ``disconnect <initiator bdaddr>``.
+	2. Repeat on the right member.
+	3. Initiator: ``transport.list``, then ``info <member bdaddr>``
+	   for each member.
+
+:Expected: The initiator reports each disconnection and removes the
+	corresponding transport. Neither transport is listed. Both members
+	report ``Connected: no`` and ``Bonded: yes``.
+
+:Notes: A member still advertising can reconnect automatically while the
+	other member disconnects.
+
+test_bap_unicast_set_power_cycle[48_3_2|24_2_2]
+-----------------------------------------------
+
+:Setup: AC 6(ii), as for test_bap_unicast_set_transport_acquire. Before
+	pairing, select the preset on the initiator with
+	``endpoint.presets /local/endpoint/ep0 48_3_2`` or
+	``endpoint.presets /local/endpoint/ep0 24_2_2``.
+
+:Steps:
+	1. Pair the set. Run ``transport.show <transport>`` for each member
+	   on the initiator, then ``transport.acquire <left> <right>``.
+	2. Initiator: ``power off``, wait for both links to drop, then
+	   ``power on``. Leave both members advertising.
+	3. Once both members reconnect, repeat the transport commands with
+	   the new paths, without pairing or connecting manually.
+
+:Expected: Both transports disappear on power off. Before and after
+	the power cycle the left and right channels use distinct CIS in
+	one CIG and both transports become active. Each reports these QoS
+	values for the selected preset:
+
+	======  ========  ===  =======  ===============
+	Preset  Interval  SDU  Latency  Retransmissions
+	======  ========  ===  =======  ===============
+	48_3_2      7500   90       75               13
+	24_2_2     10000   60       95               13
+	======  ========  ===  =======  ===============
+
+test_bap_unicast_set_discovery_bredr
+------------------------------------
+
+:Setup: As for test_bap_unicast_set_transport_created with a dual-mode
+	initiator and a fourth host running `bluetoothd` in BR/EDR mode.
+
+:Steps:
+	1. Initiator: ``scan le`` until both members are found, then
+	   ``scan off``.
+	2. Fourth host: run ``client/scripts/gap-discoverable.bt``.
+	3. Initiator: ``scan bredr`` until the fourth host is found, then
+	   ``scan off`` and ``info <bdaddr>`` for each peer.
+
+:Expected: The initiator discovers both members over LE and the fourth
+	host over BR/EDR. All three are listed with ``Paired: no``.
+
+test_bap_unicast_set_inquiry[inquiry|inquiry-scan]
+--------------------------------------------------
+
+:Setup: As for test_bap_unicast_set_discovery_bredr. Select ``48_3_2``
+	and acquire both streams as in test_bap_unicast_set_power_cycle.
+
+:Steps: Follow test_bap_unicast_inquiry using the fourth host as the
+	BR/EDR peer. Stop the scan and run ``transport.show <transport>``
+	on the initiator for both members.
+
+:Expected: The inquiring host finds its peer. Both transports remain
+	active in either role.
+
 test_bap_unicast_set_pair_no_agent
 ----------------------------------
 
@@ -1204,11 +1303,11 @@ services are resolved:
 	[bluetoothctl]> endpoint.presets /local/endpoint/ep0 16_2_1
 	[bluetoothctl]> endpoint.presets /local/endpoint/ep1 16_2_1
 
-Each test case runs with the ``16khz`` parameter, using the 16_2_1
-preset, and with ``32khz``, using 32_2_1.
+Each test case runs with ``16khz`` (16_2_1), ``32khz`` (32_2_1) and
+``32khz-7.5ms`` (32_1_1). Select the same preset on both endpoints.
 
-test_bap_unicast_smono_8i[16khz|32khz]
---------------------------------------
+test_bap_unicast_smono_8i[16khz|32khz|32khz-7.5ms]
+--------------------------------------------------
 
 :Setup: AC 8(i), as above.
 
@@ -1224,7 +1323,9 @@ test_bap_unicast_smono_8i[16khz|32khz]
 	2. On the acceptor, the PAC Sink transports are for Front Left and
 	   Front Right on different CIS, and the PAC Source one for Front
 	   Left on the CIS of the Front Left PAC Sink transport.
-	   ``QoS.SDU`` is 40 with 16_2_1, and 80 with 32_2_1.
+	   ``QoS.Interval`` (us) and ``QoS.SDU`` (octets) are 10000 and
+	   40 for 16_2_1, 10000 and 80 for 32_2_1, and 7500 and 60 for
+	   32_1_1, on all three transports.
 	3. ``Acquire successful: fd <fd> MTU <read>:<write>`` for each CIS,
 	   and all the transports move to ``State: active``.
 
@@ -1233,8 +1334,8 @@ test_bap_unicast_smono_8i[16khz|32khz]
 	in progress`` for it, and a single acquisition is reported for
 	that CIS.
 
-test_bap_unicast_smono_8ii[16khz|32khz]
----------------------------------------
+test_bap_unicast_smono_8ii[16khz|32khz|32khz-7.5ms]
+---------------------------------------------------
 
 :Setup: AC 8(ii), as above.
 
@@ -1247,6 +1348,20 @@ test_bap_unicast_smono_8ii[16khz|32khz]
 :Expected: As for test_bap_unicast_smono_8i, except the left member has
 	the Front Left PAC Sink and PAC Source transports, on the same CIS,
 	and the right member the Front Right PAC Sink transport.
+
+test_bap_unicast_smono_power_cycle
+----------------------------------
+
+:Setup: As for test_bap_unicast_smono_8ii with the 32_1_1 preset.
+
+:Steps: Acquire the three transports. Power the initiator off and on
+	as in test_bap_unicast_set_power_cycle. Repeat the transport checks
+	and acquisition after the members reconnect.
+
+:Expected: Both links drop and all three transports disappear. Both
+	members reconnect automatically. The channel assignments, CIS
+	sharing and QoS match the original call, and the three transports
+	become active again.
 
 TRUE WIRELESS BROADCAST ASSISTANT
 =================================
