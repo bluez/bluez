@@ -2002,6 +2002,7 @@ concurrent_host_config = host_config(
 UNICAST_STREAMS = {
     "music": ("bap-source-lc3.bt", "bap-sink-lc3.bt", 2),
     "voice": ("bap-duplex-lc3.bt", "bap-duplex-lc3.bt", 1),
+    "voice-32": ("bap-duplex-lc3.bt", "bap-duplex-lc3.bt", 1),
 }
 
 # HID devices, with the reports each of them notifies
@@ -2028,6 +2029,9 @@ def test_bap_unicast_hog(hosts, stream, hid):
     initiator_script, acceptor_script, cis = UNICAST_STREAMS[stream]
     initiator = start_bluetoothctl(host0, initiator_script)
     acceptor = start_bluetoothctl(host1, acceptor_script)
+    if stream == "voice-32":
+        set_duplex_preset(initiator, "32_1_1")
+
     pair_le(host0, initiator, host1, acceptor)
 
     transports = list(expect_transports(initiator, configured=True))
@@ -2052,7 +2056,11 @@ def test_bap_unicast_hog(hosts, stream, hid):
 
     # The stream is not disturbed
     for path in transports:
-        assert show_state(initiator, path) == "active"
+        props = show_transport(initiator, path)
+        assert props["State"] == "active"
+        if stream == "voice-32":
+            expected = {"QoS.Interval": 7500, "QoS.SDU": 60}
+            assert qos_values(props, expected) == expected, props
 
 
 @unicast_host_config
