@@ -220,13 +220,14 @@ test_a2dp_inquiry
 	2. ``Device <host2 bdaddr>`` is reported.
 	3. The transport is still ``State: active``.
 
-test_a2dp_hog
--------------
+test_a2dp_hog[keyboard|mouse]
+-----------------------------
 
 :Setup: As in `SETUP`_, with the central also running `bluetoothd` with
 	``ExportClaimedServices = read-write``, and a third host running
-	`bluetoothctl` with ``client/scripts/hog-device.bt`` and
-	``ControllerMode = le``, see **functional-hog(7)**.
+	`bluetoothd` with ``ControllerMode = le``. On the third host run
+	`bluetoothctl` with ``client/scripts/hog-device.bt`` for the
+	keyboard or ``client/scripts/hog-mouse.bt`` for the mouse.
 
 :Steps:
 	1. Pair, connect and acquire the transport, as in
@@ -235,7 +236,8 @@ test_a2dp_hog
 	   ``default-agent``, then ``scan on`` and ``pair <host2 bdaddr>``
 	   once found, while streaming.
 	3. Central: ``gatt.select-attribute 2a4d`` and ``gatt.notify on``.
-	4. host2 notifies the keyboard reports of test_hog[no-sci].
+	4. host2 notifies the reports of test_hog[no-sci] or test_hog_mouse
+	   in **functional-hog(7)**.
 	5. Central: ``transport.show <transport>``.
 
 :Expected:
@@ -248,8 +250,8 @@ test_a2dp_hog
 :Notes: Checks a HID device can be discovered, paired and used over LE
 	while an A2DP stream runs over BR/EDR.
 
-test_a2dp_hog_restart
----------------------
+test_a2dp_hog_restart[keyboard|mouse]
+-------------------------------------
 
 :Setup: As for test_a2dp_hog.
 
@@ -262,7 +264,7 @@ test_a2dp_hog_restart
 	   ``client/scripts/a2dp-source-sbc.bt``, then
 	   ``connect <host1 bdaddr>`` and acquire the transport.
 	4. Central: ``gatt.select-attribute 2a4d`` and ``gatt.notify on``,
-	   then host2 notifies the keyboard reports.
+	   then host2 repeats the reports of the selected device.
 	5. Central: ``transport.show <transport>``.
 
 :Expected:
