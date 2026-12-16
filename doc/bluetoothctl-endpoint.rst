@@ -62,7 +62,14 @@ Register Endpoint.
 :Uses: **org.bluez.Media(5)** method **RegisterEndpoint**
 :<UUID>: Bluetooth service UUID for the endpoint type (required)
 :<codec[:company]>: Codec ID in hex format, optionally with company ID (required)
-:[capabilities...]: Optional codec-specific capability data in hex format
+:[capabilities...]: Optional codec-specific capability bytes. Use ``custom``
+	to enter the bytes at the next prompt instead of using the built-in
+	capabilities. For example, to advertise two-channel LC3 at 48 kHz
+	with 7.5 ms frames of 90 octets:
+
+	| **>endpoint.register 00002bc9-0000-1000-8000-00805f9b34fb 6 custom**
+	| **>Enter capabilities:** 3 1 128 0 2 2 1 2 3 2 5 4 90 0 90 0
+	| **>Enter Metadata (value/no):** n
 :Example LC3 BAP source:
 	| **>endpoint.register 00002bcb-0000-1000-8000-00805f9b34fb 0x06**
 	| **>Auto Accept (yes/no):** y
