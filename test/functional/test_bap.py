@@ -1843,10 +1843,11 @@ def acquire_all(initiator, transports, cis):
 
 
 def acceptor_transports(ctl, count):
-    """The first count transports reported by an acceptor."""
+    """Only match SetConfiguration, not removals from a previous link."""
     paths = []
     while len(paths) < count:
-        path = expect_all(ctl, [TRANSPORT_RE])[0][0].decode("utf-8")
+        match = expect_all(ctl, [CONFIGURED + TRANSPORT_RE])[0]
+        path = match[0].decode("utf-8")
         if path not in paths:
             paths.append(path)
 
