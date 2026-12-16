@@ -515,7 +515,17 @@ def default_agent(ctl):
     ctl.expect("Default agent request successful")
 
 
-def a2dp_hog(hosts):
+@pytest.fixture(params=["keyboard", "mouse"])
+def hid(request):
+    from .test_hog import MOUSE_REPORTS, REPORTS
+
+    if request.param == "mouse":
+        return "hog-mouse.bt", MOUSE_REPORTS
+
+    return "hog-device.bt", REPORTS
+
+
+def a2dp_hog(hosts, device_script):
     """
     Stream from host0 to host1, then, while streaming, pair host0 with a
     HID device, host2, over LE and receive its reports.
@@ -536,29 +546,30 @@ def a2dp_hog(hosts):
     # The source has no auto agent, so it is given one to pair Just Works
     default_agent(source)
 
-    device = hog_bluetoothctl(host2, "hog-device.bt")
+    device = hog_bluetoothctl(host2, device_script)
     device.expect("Application registered")
     hog_pair_le(host0, source, host2, device)
 
     return source, sink, device, transport
 
 
-def expect_reports(source, device):
-    from .test_hog import LOCAL_REPORT, REPORTS, expect_notification, notify
+def expect_reports(source, device, reports):
+    from .test_hog import LOCAL_REPORT, expect_notification, notify
 
-    for report in REPORTS:
+    for report in reports:
         notify(device, LOCAL_REPORT, report)
         assert expect_notification(source) == report
 
 
 @hog_host_config
-def test_a2dp_hog(hosts):
+def test_a2dp_hog(hosts, hid):
     from .test_hog import LOCAL_REPORT, enable_notifications
 
-    source, sink, device, transport = a2dp_hog(hosts)
+    device_script, reports = hid
+    source, sink, device, transport = a2dp_hog(hosts, device_script)
 
     enable_notifications(source, device, "2a4d", LOCAL_REPORT)
-    expect_reports(source, device)
+    expect_reports(source, device, reports)
 
     expect_active(source, transport)
 
@@ -571,14 +582,15 @@ def test_a2dp_hog(hosts):
     [Bluetoothd(), Pexpect()],
     [Bluetoothd(conf="[General]\nControllerMode = le\n"), Pexpect()],
 )
-def test_a2dp_hog_restart(hosts, restart_bluetoothd):
+def test_a2dp_hog_restart(hosts, hid, restart_bluetoothd):
     from .test_hog import LOCAL_REPORT, enable_notifications
 
     host0, host1, host2 = hosts
 
-    source, sink, device, transport = a2dp_hog(hosts)
+    device_script, reports = hid
+    source, sink, device, transport = a2dp_hog(hosts, device_script)
     enable_notifications(source, device, "2a4d", LOCAL_REPORT)
-    expect_reports(source, device)
+    expect_reports(source, device, reports)
 
     # Restart the stack of the source: both links are dropped, and the
     # HID device, bonded and still advertising, is connected again
@@ -598,6 +610,6 @@ def test_a2dp_hog_restart(hosts, restart_bluetoothd):
     source.send("gatt.select-attribute 2a4d\n")
     source.send("gatt.notify on\n")
     source.expect("Notify started")
-    expect_reports(source, device)
+    expect_reports(source, device, reports)
 
     expect_active(source, transport)
