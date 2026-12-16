@@ -25,6 +25,12 @@ from pytest_bluezenv import (
 )
 from pytest_bluezenv.utils import bluez_src_dir
 
+from .test_mpris_proxy import (
+    MPRIS_PLAYER_INTERFACE,
+    DummyMprisPlayer,
+    MprisProxy,
+)
+
 pytestmark = [pytest.mark.vm]
 
 A2DP_SOURCE_UUID = "0000110a-0000-1000-8000-00805f9b34fb"
@@ -458,6 +464,24 @@ def expect_active(source, transport):
     source.expect(f"Transport {transport}")
     _, m = source.expect(r"\tState: (\w+)")
     assert m[0] == b"active"
+
+
+@host_config(
+    [Bluetoothd(), Pexpect(), MprisProxy(), DummyMprisPlayer()],
+    [Bluetoothd(), Pexpect()],
+)
+def test_a2dp_avrcp_play_pause(a2dp_hosts):
+    host0, _, source, sink = a2dp_hosts
+    transport = acquire(source)
+    sink.expect(r"Player /org/bluez/\S+/player\d+")
+    play = ("Play", "Playing")
+    for method, status in (play, ("Pause", "Paused"), play):
+        sink.send(f"player.{method.lower()}\n")
+        sink.expect(f"{method} successful")
+        host0.dummy_player.expect(f"{MPRIS_PLAYER_INTERFACE}.{method}")
+        host0.dummy_player.set_status(status)
+        sink.expect(f"Status: {status.lower()}")
+        expect_active(source, transport)
 
 
 @host_config(
