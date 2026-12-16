@@ -98,6 +98,21 @@ test_a2dp_transport_acquire
 :Notes: Acquiring on the source side starts the stream, so the
 	peripheral does not have to acquire its own transport.
 
+test_a2dp_avrcp_play_pause
+--------------------------
+
+:Setup: Run `mpris-proxy` and a controllable MPRIS player on the source
+	before connecting. Acquire as in test_a2dp_transport_acquire. Wait
+	for the player to appear on the sink.
+
+:Steps: On the sink issue ``player.play``, ``player.pause`` and
+	``player.play`` again. After each command check the player status
+	on the sink and run ``transport.show <transport>`` on the source.
+
+:Expected: The source player receives Play, Pause and Play in order.
+	The sink reports ``playing``, ``paused`` and ``playing``. The SBC
+	transport held by `bluetoothctl` stays active throughout.
+
 test_a2dp_disconnect_during_setconf[accept|reject]
 --------------------------------------------------
 
