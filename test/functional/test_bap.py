@@ -1833,7 +1833,8 @@ def acquire_all(initiator, transports, cis):
     acquires the other one as well: a single acquisition is reported for
     each CIS.
     """
-    initiator.send(f"transport.acquire {' '.join(transports)}\n")
+    # Callers list one sink per CIS before any linked sources.
+    initiator.send(f"transport.acquire {' '.join(transports[:cis])}\n")
 
     acquired = r"Acquire successful: fd \d+ MTU \d+:\d+"
     expect_all(
