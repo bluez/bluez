@@ -137,6 +137,24 @@ test_gap_discovery
 	3. ``Controller <host0 bdaddr> Discovering: no``.
 	4. ``Device <host1 bdaddr> (public)`` with ``Paired: no``.
 
+test_gap_timed_scan
+-------------------
+
+:Setup: host1 runs ``client/scripts/gap-discoverable.bt``. On host0
+	start `bluetoothctl` with ``client/scripts/scan-observer.bt``.
+
+:Steps:
+	1. On host0 run ``bluetoothctl --timeout 5 scan bredr`` in a
+	   second terminal. Let it exit without issuing ``scan off``.
+	2. On host1 run ``show``.
+
+:Expected:
+	1. The observer reports ``Discovering: no``, then
+	   ``Discovering: yes``. The scanner finds host1 before its
+	   timeout. The observer reports ``Discovering: no`` again when
+	   the scanner exits.
+	2. host1 still reports ``Discoverable: yes``.
+
 test_gap_discoverable_power_cycle
 ---------------------------------
 
