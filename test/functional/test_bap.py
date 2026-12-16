@@ -149,6 +149,18 @@ SOURCE_TRANSPORT = r"Transport (/org/bluez/hci0/dev_{}/pac_source\d+/fd\d+)"
 REPLY_TIMEOUT = 5
 
 
+def all_transport_paths(ctl):
+    """Collect the complete listing, ending at the next command's reply."""
+    ctl.send("transport.list\nversion\n")
+    paths = []
+    patterns = [r"Version \d", TRANSPORT_RE]
+    while True:
+        idx, m = ctl.expect(patterns, timeout=REPLY_TIMEOUT)
+        if not idx:
+            return paths
+        paths.append(m[0].decode("utf-8"))
+
+
 def list_transports(ctl0, hosts):
     """
     List the transports already available for the given hosts, giving
@@ -713,7 +725,8 @@ def show_transport(ctl, path):
         if idx == 0:
             return props
 
-        props[m[0].decode("utf-8")] = m[1].decode("utf-8")
+        # Keep the location mask, printed before the individual channels.
+        props.setdefault(m[0].decode("utf-8"), m[1].decode("utf-8"))
 
 
 def location(props):
@@ -2007,14 +2020,55 @@ concurrent_host_config = host_config(
 )
 
 
-# Streams run alongside the HID device: stereo music to an acceptor on
-# two CIS, or a voice call to a headset with a microphone on a single
-# bidirectional CIS
+def check_ac4(initiator, path):
+    assert all_transport_paths(initiator) == [path]
+    props = show_transport(initiator, path)
+    assert props["State"] == "active", props
+    assert location(props) == 3, props
+    assert props["Configuration.Sampling Frequency"].startswith("48 Khz"), props
+    assert props["Configuration.Frame Duration"].startswith("7.5 ms"), props
+    assert props["Configuration.Frame Length"].startswith("90 "), props
+    expected = {
+        "QoS.Interval": 7500,
+        "QoS.SDU": 180,
+        "QoS.Latency": 75,
+        "QoS.Retransmissions": 13,
+    }
+    assert qos_values(props, expected) == expected, props
+
+
 UNICAST_STREAMS = {
     "music": ("bap-source-lc3.bt", "bap-sink-lc3.bt", 2),
+    "stereo": ("bap-stereo-source.bt", "bap-stereo-sink.bt", 1),
     "voice": ("bap-duplex-lc3.bt", "bap-duplex-lc3.bt", 1),
     "voice-32": ("bap-duplex-lc3.bt", "bap-duplex-lc3.bt", 1),
 }
+
+
+def stream_unicast(host0, host1, stream):
+    initiator_script, acceptor_script, cis = UNICAST_STREAMS[stream]
+    initiator = start_bluetoothctl(host0, initiator_script)
+    acceptor = start_bluetoothctl(host1, acceptor_script)
+    if stream == "voice-32":
+        set_duplex_preset(initiator, "32_1_1")
+
+    pair_le(host0, initiator, host1, acceptor)
+    if stream == "stereo":
+        sink = CONFIGURED + TRANSPORT.format(dev_addr(host1))
+        transports = [expect_all(initiator, [sink])[0][0].decode("utf-8")]
+    else:
+        transports = list(expect_transports(initiator, configured=True))
+
+    acquire_all(initiator, transports, cis=cis)
+    if stream == "stereo":
+        check_ac4(initiator, transports[0])
+    return initiator, transports
+
+
+@unicast_host_config
+def test_bap_unicast_ac4(hosts):
+    stream_unicast(*hosts, "stereo")
+
 
 # HID devices, with the reports each of them notifies
 HID_DEVICES = ["keyboard", "mouse"]
@@ -2037,16 +2091,7 @@ def test_bap_unicast_hog(hosts, stream, hid):
 
     host0, host1, host2 = hosts
 
-    initiator_script, acceptor_script, cis = UNICAST_STREAMS[stream]
-    initiator = start_bluetoothctl(host0, initiator_script)
-    acceptor = start_bluetoothctl(host1, acceptor_script)
-    if stream == "voice-32":
-        set_duplex_preset(initiator, "32_1_1")
-
-    pair_le(host0, initiator, host1, acceptor)
-
-    transports = list(expect_transports(initiator, configured=True))
-    acquire_all(initiator, transports, cis=cis)
+    initiator, transports = stream_unicast(host0, host1, stream)
 
     # While streaming, discover and pair the HID device, then receive
     # its reports
@@ -2066,6 +2111,10 @@ def test_bap_unicast_hog(hosts, stream, hid):
         assert expect_notification(initiator) == report
 
     # The stream is not disturbed
+    if stream == "stereo":
+        check_ac4(initiator, transports[0])
+        return
+
     for path in transports:
         props = show_transport(initiator, path)
         assert props["State"] == "active"

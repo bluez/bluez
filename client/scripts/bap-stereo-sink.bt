@@ -1,0 +1,14 @@
+power on
+# LC3: 48 kHz, 7.5 ms, two channels, 90 octets per channel
+endpoint.register 00002bc9-0000-1000-8000-00805f9b34fb 0x06 custom
+3 1 128 0 2 2 1 2 3 2 5 4 90 0 90 0
+# No metadata, auto accept, one transport, Front Left and Front Right
+n
+y
+1
+3
+# Supported and available contexts, automatic CIG and CIS
+0x0fff
+0x0fff
+a
+a
