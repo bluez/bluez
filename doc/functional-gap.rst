@@ -137,6 +137,20 @@ test_gap_discovery
 	3. ``Controller <host0 bdaddr> Discovering: no``.
 	4. ``Device <host1 bdaddr> (public)`` with ``Paired: no``.
 
+test_gap_stop_timed_scan
+------------------------
+
+:Setup: host1 runs ``client/scripts/gap-discoverable.bt``.
+
+:Steps: On host0 run
+	``timeout 15 bluetoothctl --init-script client/scripts/scan-bredr.bt``.
+	As soon as host1 appears, enter ``scan off`` followed by
+	``info <host1 bdaddr>`` in the same client.
+
+:Expected: The scanner reports ``Discovering: yes`` then
+	``Discovering: no`` before the deadline and still reports host1
+	with ``Paired: no``.
+
 test_gap_timed_scan
 -------------------
 
