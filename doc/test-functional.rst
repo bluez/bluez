@@ -600,6 +600,7 @@ Test                                         Description
 ============================================ =====================================================================
 test_a2dp_transport_created                  A2DP stream configured over BR/EDR creates a transport on both hosts
 test_a2dp_transport_acquire                  The A2DP transport can be acquired by the source
+test_a2dp_avrcp_play_pause                   AVRCP during SBC streaming
 test_a2dp_disconnect_during_setconf          Disconnecting while SetConfiguration is pending, accepted or rejected
 test_a2dp_reconnect_pending_disconnect       Reconnecting while the peer has not processed the disconnection
 test_a2dp_open_collision                     Both sides send AVDTP_OPEN for the same stream
@@ -651,6 +652,7 @@ Test                                         Description
 ============================================ =====================================================================
 test_bap_unicast_transport_created           Unicast stream configured after pairing creates the transports
 test_bap_unicast_transport_acquire           The unicast transports can be acquired
+test_bap_unicast_ac4                         Stereo LC3 on a single CIS
 test_bap_unicast_transport_resume            Unicast transports released and acquired again
 test_bap_unicast_reconfigure_metadata        Unicast streams reconfigured with new metadata
 test_bap_unicast_discover                    Acceptor discovered and its audio services resolved
@@ -671,6 +673,9 @@ test_bap_broadcast_transport_acquire         The broadcast transports can be acq
 test_bap_broadcast_ac13_transport_acquire    Single sink syncing to both BIS of an AC 13 broadcast
 test_bap_broadcast_restart                   Sink synchronizing again after the source restarts
 test_bap_broadcast_restart_two_sinks         Two sinks of the same BIS synchronizing again after the source restarts
+test_bap_broadcast_two_headbands             Two dual-BIS sinks
+test_bap_broadcast_headband_earbuds          Headband and earbud pair
+test_bap_broadcast_two_earbud_pairs          Two earbud pairs sharing a BIG
 test_bap_broadcast_earbuds_transport_created Two earbuds synchronize to one broadcast
 test_bap_broadcast_earbuds_transport_acquire The broadcast transports of two earbuds can be acquired
 test_bass_past_transport_acquire             Broadcast Assistant transfers the broadcast with PAST
@@ -744,6 +749,7 @@ test_gap_adapter_identity                    Controller address, name and alias
 test_gap_adapter_power                       Controller powered off and on
 test_gap_discovery                           BR/EDR discovery of a discoverable host
 test_gap_timed_scan                          Discovery ends on scanner timeout
+test_gap_stop_timed_scan                     Stop discovery before timeout
 test_gap_discoverable_power_cycle            Host not found while powered off, found again once on
 test_gap_pair_remove                         BR/EDR pairing, then removing the device
 test_gap_rfcomm_transfer                     RFCOMM data transfer with rctest
