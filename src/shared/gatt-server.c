@@ -383,6 +383,7 @@ error:
 
 static void async_read_op_destroy(struct async_read_op *op)
 {
+	bt_att_chan_unref(op->chan);
 	bt_gatt_server_unref(op->server);
 	queue_destroy(op->db_data, NULL);
 	free(op->rsp.iov_base);
@@ -598,7 +599,7 @@ static void read_by_type_cb(struct bt_att_chan *chan, uint16_t mtu,
 		goto error;
 	}
 
-	op->chan = chan;
+	op->chan = bt_att_chan_ref(chan);
 	op->opcode = opcode;
 	op->server = bt_gatt_server_ref(server);
 	op->db_data = q;
@@ -828,6 +829,7 @@ error:
 
 static void async_write_op_destroy(struct async_write_op *op)
 {
+	bt_att_chan_unref(op->chan);
 	bt_gatt_server_unref(op->server);
 	free(op);
 }
@@ -918,7 +920,7 @@ static void write_cb(struct bt_att_chan *chan, uint16_t mtu, uint8_t opcode,
 		goto error;
 
 	op = new0(struct async_write_op, 1);
-	op->chan = chan;
+	op->chan = bt_att_chan_ref(chan);
 	op->server = bt_gatt_server_ref(server);
 	op->opcode = opcode;
 
@@ -1015,7 +1017,7 @@ static void handle_read_req(struct bt_att_chan *chan,
 		goto error;
 
 	op = new0(struct async_read_op, 1);
-	op->chan = chan;
+	op->chan = bt_att_chan_ref(chan);
 	op->opcode = opcode;
 	op->server = bt_gatt_server_ref(server);
 	op->mtu = mtu;
@@ -1080,6 +1082,8 @@ struct read_mult_data {
 
 static void read_mult_data_free(struct read_mult_data *data)
 {
+	bt_att_chan_unref(data->chan);
+	bt_gatt_server_unref(data->server);
 	free(data->handles);
 	free(data->rsp.iov_base);
 	free(data);
@@ -1170,10 +1174,10 @@ static struct read_mult_data *read_mult_data_new(struct bt_gatt_server *server,
 	struct read_mult_data *data;
 
 	data = new0(struct read_mult_data, 1);
-	data->chan = chan;
+	data->chan = bt_att_chan_ref(chan);
 	data->opcode = opcode;
 	data->handles = new0(uint16_t, num_handles);
-	data->server = server;
+	data->server = bt_gatt_server_ref(server);
 	data->num_handles = num_handles;
 	data->cur_handle = 0;
 	data->mtu = mtu;
@@ -1347,19 +1351,13 @@ static void prep_write_complete_cb(struct gatt_db_attribute *attr, int err,
 			!util_iov_pull_le16(&iov, &offset)) {
 		bt_att_chan_send_error_rsp(pwcd->chan, BT_ATT_OP_PREP_WRITE_REQ,
 					handle, BT_ATT_ERROR_INVALID_PDU);
-		free(pwcd->pdu);
-		free(pwcd);
-
-		return;
+		goto done;
 	}
 
 	if (err) {
 		bt_att_chan_send_error_rsp(pwcd->chan, BT_ATT_OP_PREP_WRITE_REQ,
 								handle, err);
-		free(pwcd->pdu);
-		free(pwcd);
-
-		return;
+		goto done;
 	}
 
 	if (!store_prep_data(pwcd->server, handle, offset, iov.iov_len,
@@ -1367,15 +1365,15 @@ static void prep_write_complete_cb(struct gatt_db_attribute *attr, int err,
 		bt_att_chan_send_error_rsp(pwcd->chan, BT_ATT_OP_PREP_WRITE_REQ,
 					handle,
 					BT_ATT_ERROR_INSUFFICIENT_RESOURCES);
-		free(pwcd->pdu);
-		free(pwcd);
-
-		return;
+		goto done;
 	}
 
 	bt_att_chan_send_rsp(pwcd->chan, BT_ATT_OP_PREP_WRITE_RSP, pwcd->pdu,
 								pwcd->length);
 
+done:
+	bt_att_chan_unref(pwcd->chan);
+	bt_gatt_server_unref(pwcd->server);
 	free(pwcd->pdu);
 	free(pwcd);
 }
@@ -1422,10 +1420,10 @@ static void prep_write_cb(struct bt_att_chan *chan, uint16_t mtu,
 		goto error;
 
 	pwcd = new0(struct prep_write_complete_data, 1);
-	pwcd->chan = chan;
+	pwcd->chan = bt_att_chan_ref(chan);
 	pwcd->pdu = util_memdup(pdu, length);
 	pwcd->length = length;
-	pwcd->server = server;
+	pwcd->server = bt_gatt_server_ref(server);
 
 	status = gatt_db_attribute_write(attr, offset, NULL, 0,
 						BT_ATT_OP_PREP_WRITE_REQ,
@@ -1472,8 +1470,7 @@ static void exec_next_prep_write(struct exec_data *data, uint16_t ehandle,
 	if (!next) {
 		bt_att_chan_send_rsp(data->chan, BT_ATT_OP_EXEC_WRITE_RSP,
 								NULL, 0);
-		free(data);
-		return;
+		goto done;
 	}
 
 	attr = gatt_db_get_attribute(data->server->db, next->handle);
@@ -1501,6 +1498,10 @@ error:
 
 	bt_att_chan_send_error_rsp(data->chan, BT_ATT_OP_EXEC_WRITE_REQ,
 								ehandle, err);
+
+done:
+	bt_att_chan_unref(data->chan);
+	bt_gatt_server_unref(data->server);
 	free(data);
 }
 
@@ -1561,8 +1562,8 @@ static void exec_write_cb(struct bt_att_chan *chan, uint16_t mtu,
 	}
 
 	data = new0(struct exec_data, 1);
-	data->chan = chan;
-	data->server = server;
+	data->chan = bt_att_chan_ref(chan);
+	data->server = bt_gatt_server_ref(server);
 
 	exec_next_prep_write(data, 0, 0);
 
