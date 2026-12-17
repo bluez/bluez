@@ -375,7 +375,8 @@ static gboolean bnep_setup(GIOChannel *chan,
 							packet, n) < 0)
 		error("BNEP server cannot be added");
 
-	na->setup = NULL;
+	/* The watch is being removed; let setup_destroy() free the session */
+	na->setup->watch = 0;
 
 	return FALSE;
 }
