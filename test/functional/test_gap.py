@@ -237,6 +237,25 @@ def test_gap_discovery(hosts):
 
 
 @gap_host_config
+def test_gap_stop_timed_scan(hosts):
+    host0, host1 = hosts
+    discoverable(host1)
+
+    # bluetoothctl --timeout runs a single command, so bound the
+    # interactive scanner externally to allow scan off on the same client.
+    exe = find_exe("client", "bluetoothctl")
+    start = time.monotonic()
+    scanner = host0.pexpect.spawn(
+        ["timeout", "15", exe, "--init-script", script("scan-bredr.bt")]
+    )
+    expect(scanner, f"Controller {addr(host0)} Discovering: yes")
+    expect(scanner, new_device(host1))
+    scan_off(host0, scanner)
+    assert time.monotonic() - start < 15
+    assert info(scanner, host1, ["Paired"]) == {"Paired": "no"}
+
+
+@gap_host_config
 def test_gap_timed_scan(hosts):
     host0, host1 = hosts
 
