@@ -83,6 +83,8 @@ struct test_data {
 	bool suspended;
 	uint16_t suspended_cmd;
 	bool adv_rpa;
+	uint8_t random_addr[6];
+	bool instance_enabled;
 	bool discov_expired;
 	bool advertising;
 	bool discoverable;
@@ -7866,7 +7868,7 @@ proceed:
 			0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
 			0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
 		unsigned char set_exp_feat_param[17] = { 0x00 };
-		unsigned char *param = simple_param;
+		const void *param = simple_param;
 		size_t param_size = sizeof(simple_param);
 		mgmt_request_func_t func = NULL;
 
@@ -7892,10 +7894,14 @@ proceed:
 			param = privacy_param;
 		}
 
-		if (*cmd == MGMT_OP_START_DISCOVERY) {
-			if (test->setup_discovery_param)
-				memcpy(param, test->setup_discovery_param, 1);
+		if (*cmd == MGMT_OP_SET_STATIC_ADDRESS) {
+			param = set_static_addr_valid_param;
+			param_size = sizeof(set_static_addr_valid_param);
 		}
+
+		if (*cmd == MGMT_OP_START_DISCOVERY &&
+						test->setup_discovery_param)
+			param = test->setup_discovery_param;
 
 		if (*cmd == MGMT_OP_SET_EXP_FEATURE) {
 			if (test->setup_exp_feat_param) {
@@ -14559,6 +14565,235 @@ static void test_suspend_discov_timeout(const void *test_data)
 								data, NULL);
 }
 
+static const uint16_t settings_static_privacy[] = {
+	MGMT_OP_SET_STATIC_ADDRESS, MGMT_OP_SET_PRIVACY, MGMT_OP_SET_BONDABLE,
+	MGMT_OP_SET_CONNECTABLE, MGMT_OP_SET_POWERED, 0
+};
+
+static const struct generic_data discov_static = {
+	.setup_bdaddr = BDADDR_ANY,
+	.setup_settings = settings_static_privacy,
+	.setup_limited_privacy = true,
+	.setup_send_opcode = MGMT_OP_SET_ADVERTISING,
+	.setup_send_param = set_adv_on_param,
+	.setup_send_len = sizeof(set_adv_on_param),
+};
+
+static const struct generic_data discov_refresh = {
+	.setup_settings = settings_limited_privacy,
+	.setup_limited_privacy = true,
+	.setup_send_opcode = MGMT_OP_SET_ADVERTISING,
+	.setup_send_param = set_adv_on_param,
+	.setup_send_len = sizeof(set_adv_on_param),
+};
+
+static const struct generic_data discov_shared = {
+	.setup_settings = settings_limited_privacy,
+	.setup_limited_privacy = true,
+	.setup_adv_sets = 1,
+	.setup_send_opcode = MGMT_OP_ADD_ADVERTISING,
+	.setup_send_param = add_advertising_param_uuid,
+	.setup_send_len = sizeof(add_advertising_param_uuid),
+};
+
+static const struct generic_data discov_multi = {
+	.setup_settings = settings_limited_privacy,
+	.setup_limited_privacy = true,
+	.setup_adv_sets = 2,
+	.setup_send_opcode = MGMT_OP_ADD_ADVERTISING,
+	.setup_send_param = add_advertising_param_uuid,
+	.setup_send_len = sizeof(add_advertising_param_uuid),
+};
+
+static void discov_refresh_cmd(uint16_t opcode, const void *param,
+					uint8_t length, void *user_data)
+{
+	struct test_data *data = user_data;
+	const struct bt_hci_cmd_le_set_ext_adv_params *ext = param;
+	const struct bt_hci_cmd_le_set_adv_parameters *params = param;
+	const struct bt_hci_cmd_le_set_adv_set_rand_addr *addr = param;
+	const struct bt_hci_cmd_le_set_ext_adv_enable *enable = param;
+	const struct bt_hci_cmd_ext_adv_set *set;
+	const struct bt_hci_cmd_le_set_adv_enable *legacy = param;
+	const struct generic_data *test = data->test_data;
+
+	switch (opcode) {
+	case BT_HCI_CMD_LE_SET_RANDOM_ADDRESS:
+		if (length != sizeof(data->random_addr))
+			return;
+
+		memcpy(data->random_addr, param, sizeof(data->random_addr));
+		return;
+	case BT_HCI_CMD_LE_SET_ADV_SET_RAND_ADDR:
+		if (length == sizeof(*addr) && !addr->handle)
+			data->adv_rpa = !memcmp(addr->bdaddr, data->random_addr,
+							sizeof(addr->bdaddr));
+
+		return;
+	case BT_HCI_CMD_LE_SET_ADV_PARAMETERS:
+		if (length == sizeof(*params))
+			data->own_addr_type = params->own_addr_type;
+
+		return;
+	case BT_HCI_CMD_LE_SET_EXT_ADV_PARAMS:
+		if (length == sizeof(*ext) && !ext->handle)
+			data->own_addr_type = ext->own_addr_type;
+
+		return;
+	case BT_HCI_CMD_LE_SET_EXT_ADV_ENABLE:
+		if (length < sizeof(*enable) + sizeof(*set) || !enable->enable)
+			return;
+
+		set = (const void *) (enable + 1);
+		if (set->handle) {
+			data->instance_enabled = set->handle == 1;
+			return;
+		}
+
+		break;
+	case BT_HCI_CMD_LE_SET_ADV_ENABLE:
+		if (length != sizeof(*legacy) || !legacy->enable)
+			return;
+
+		break;
+	default:
+		return;
+	}
+
+	/* Random address, with or without controller address resolution. */
+	if ((data->own_addr_type != 0x01 && data->own_addr_type != 0x03) ||
+			(data->random_addr[5] & 0xc0) != 0x40 ||
+			(opcode == BT_HCI_CMD_LE_SET_EXT_ADV_ENABLE &&
+							!data->adv_rpa)) {
+		tester_warn("Missing or mismatched advertising RPA");
+		tester_test_failed();
+		return;
+	}
+
+	if (data->advertising) {
+		tester_warn("Global advertising enabled twice");
+		tester_test_failed();
+		return;
+	}
+
+	data->advertising = true;
+
+	if (!test->setup_adv_sets)
+		test_condition_complete(data);
+}
+
+static void discov_stopped(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+	const struct generic_data *test = data->test_data;
+
+	if (status || !data->advertising ||
+			data->instance_enabled != (test->setup_adv_sets > 1)) {
+		tester_warn("Advertising sets not restored");
+		tester_test_failed();
+		return;
+	}
+
+	tester_test_passed();
+}
+
+static void discov_refresh_expired(uint16_t index, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+	const struct generic_data *test = data->test_data;
+
+	if (length != sizeof(uint32_t) ||
+				(get_le32(param) & MGMT_SETTING_DISCOVERABLE))
+		return;
+
+	mgmt_unregister(data->mgmt, data->mgmt_settings_id);
+
+	if (!test->setup_adv_sets) {
+		test_condition_complete(data);
+		return;
+	}
+
+	mgmt_send(data->mgmt, MGMT_OP_STOP_DISCOVERY, index,
+				sizeof(start_discovery_le_param),
+				start_discovery_le_param, discov_stopped,
+				data, NULL);
+}
+
+static void discov_refresh_ready(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+
+	if (status) {
+		tester_warn("Setup failed: %s", mgmt_errstr(status));
+		tester_test_failed();
+		return;
+	}
+
+	/* Ignore address writes made when starting active discovery. */
+	hciemu_add_central_post_command_hook(data->hciemu, discov_refresh_cmd,
+									data);
+	data->mgmt_settings_id = mgmt_register(data->mgmt, MGMT_EV_NEW_SETTINGS,
+					data->mgmt_index,
+					discov_refresh_expired, data, NULL);
+}
+
+static void discov_start_scan(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+
+	if (status) {
+		tester_warn("Set Advertising failed: %s", mgmt_errstr(status));
+		tester_test_failed();
+		return;
+	}
+
+	/* Keep advertising paused until the discoverable timeout expires. */
+	mgmt_send(data->mgmt, MGMT_OP_START_DISCOVERY, data->mgmt_index,
+				sizeof(start_discovery_le_param),
+				start_discovery_le_param, discov_refresh_ready,
+				data, NULL);
+}
+
+static void discov_refresh_enabled(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+	const struct generic_data *test = data->test_data;
+
+	if (status || length != sizeof(uint32_t) ||
+			!(get_le32(param) & MGMT_SETTING_DISCOVERABLE)) {
+		tester_warn("Failed to enable discoverability");
+		tester_test_failed();
+		return;
+	}
+
+	if (test->setup_adv_sets) {
+		mgmt_send(data->mgmt, MGMT_OP_SET_ADVERTISING, data->mgmt_index,
+				sizeof(set_adv_on_param), set_adv_on_param,
+				discov_start_scan, data, NULL);
+		return;
+	}
+
+	/* Require both New Settings and an advertising restart with an RPA. */
+	test_add_condition(data);
+	test_add_condition(data);
+	discov_refresh_ready(status, length, param, data);
+}
+
+static void test_discov_refresh(const void *test_data)
+{
+	struct test_data *data = tester_get_data();
+
+	mgmt_send(data->mgmt, MGMT_OP_SET_DISCOVERABLE, data->mgmt_index,
+				sizeof(set_discoverable_timeout_1_param),
+				set_discoverable_timeout_1_param,
+				discov_refresh_enabled, data, NULL);
+}
+
 #define MAX_COREDUMP_BUF_LEN	512
 
 static const struct devcoredump_test_data data_complete_dump = {
@@ -16766,6 +17001,19 @@ int main(int argc, char *argv[])
 	test_bredrle_full("Set discoverable - Keep timeout on rejected disable",
 				&discov_keep_timeout, setup_command_generic,
 				test_discov_rejected, 4);
+
+	test_le_full("Set discoverable - Refresh legacy RPA on timeout",
+				&discov_static, setup_command_generic,
+				test_discov_refresh, 5);
+	test_bredrle50_full("Set discoverable - Refresh ext RPA on timeout",
+				&discov_refresh, setup_command_generic,
+				test_discov_refresh, 5);
+	test_bredrle50_full("Set discoverable - Refresh RPA with shared handle",
+				&discov_shared, setup_command_generic,
+				test_discov_refresh, 5);
+	test_bredrle50_full("Set discoverable - Refresh RPA with two sets",
+				&discov_multi, setup_command_generic,
+				test_discov_refresh, 5);
 
 	test_bredrle50_full("Resume - Expire discoverable timeout on suspend",
 				&suspend_discov_timeout, NULL,
