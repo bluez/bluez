@@ -3719,7 +3719,10 @@ static void cmd_register_endpoint(int argc, char *argv[])
 		ep->preset = find_presets_name(ep->uuid, argv[2]);
 	}
 
-	if (argc > 3)
+	if (argc > 3 && !strcmp(argv[3], "custom"))
+		bt_shell_prompt_input(ep->path, "Enter capabilities:",
+						endpoint_set_capabilities, ep);
+	else if (argc > 3)
 		endpoint_set_capabilities(argv[3], ep);
 	else {
 		const struct capabilities *cap;
