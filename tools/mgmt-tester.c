@@ -14313,6 +14313,70 @@ static void test_suspend_resume_success_10(const void *test_data)
 	tester_wait(2, trigger_force_resume, NULL);
 }
 
+static const struct generic_data discov_keep_timeout = {
+	.setup_settings = settings_powered_connectable,
+	.setup_send_opcode = MGMT_OP_SET_DISCOVERABLE,
+	.setup_send_param = set_limited_discov_on_param,
+	.setup_send_len = sizeof(set_limited_discov_on_param),
+	.send_param = set_discoverable_off_param,
+	.send_len = sizeof(set_discoverable_off_param),
+	.expect_hci_command = BT_HCI_CMD_WRITE_SCAN_ENABLE,
+	.expect_hci_param = set_discoverable_off_scan_enable_param,
+	.expect_hci_len = sizeof(set_discoverable_off_scan_enable_param),
+};
+
+static bool reject_scan_enable(const void *param, uint16_t len, void *user_data)
+{
+	struct test_data *data = user_data;
+	struct btdev *dev = vhci_get_btdev(hciemu_get_vhci(data->hciemu));
+	uint8_t complete[] = { 1, 0, 0, BT_HCI_ERR_COMMAND_DISALLOWED };
+
+	/* Reject the command before the emulator changes the scan mode. */
+	put_le16(BT_HCI_CMD_WRITE_SCAN_ENABLE, complete + 1);
+	if (btdev_send_event(dev, BT_HCI_EVT_CMD_COMPLETE, complete,
+							sizeof(complete)) < 0)
+		tester_test_failed();
+
+	return false;
+}
+
+static void discov_rejected(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+
+	hciemu_del_hook(data->hciemu, HCIEMU_HOOK_PRE_CMD,
+						BT_HCI_CMD_WRITE_SCAN_ENABLE);
+
+	if (status != MGMT_STATUS_BUSY) {
+		tester_warn("Expected Busy, got %s", mgmt_errstr(status));
+		tester_test_failed();
+		return;
+	}
+
+	/* Retry a failed enable. For a failed disable, send nothing and
+	 * require the original timer to turn off Inquiry Scan instead.
+	 */
+	test_command_generic(data->test_data);
+}
+
+static void test_discov_rejected(const void *test_data)
+{
+	struct test_data *data = tester_get_data();
+	const struct generic_data *test = data->test_data;
+
+	if (hciemu_add_hook(data->hciemu, HCIEMU_HOOK_PRE_CMD,
+					BT_HCI_CMD_WRITE_SCAN_ENABLE,
+					reject_scan_enable, data) < 0) {
+		tester_test_failed();
+		return;
+	}
+
+	mgmt_send(data->mgmt, MGMT_OP_SET_DISCOVERABLE, data->mgmt_index,
+				test->send_len, test->send_param,
+				discov_rejected, data, NULL);
+}
+
 static uint16_t settings_limited_privacy[] = {
 	MGMT_OP_SET_LE, MGMT_OP_SET_PRIVACY, MGMT_OP_SET_BONDABLE,
 	MGMT_OP_SET_CONNECTABLE, MGMT_OP_SET_POWERED, 0
@@ -16695,6 +16759,13 @@ int main(int argc, char *argv[])
 				&suspend_resume_success_10,
 				setup_suspend_resume_success_10,
 				test_suspend_resume_success_10, 6);
+
+	test_bredrle("Set discoverable - Retry rejected enable",
+				&set_discoverable_on_success_test_2, NULL,
+				test_discov_rejected);
+	test_bredrle_full("Set discoverable - Keep timeout on rejected disable",
+				&discov_keep_timeout, setup_command_generic,
+				test_discov_rejected, 4);
 
 	test_bredrle50_full("Resume - Expire discoverable timeout on suspend",
 				&suspend_discov_timeout, NULL,
