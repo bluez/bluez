@@ -151,6 +151,7 @@ struct external_desc {
 
 struct pending_op {
 	struct bt_att *att;
+	char *path;
 	unsigned int id;
 	unsigned int disconn_id;
 	uint16_t offset;
@@ -995,6 +996,7 @@ static void pending_op_free(void *data)
 
 	bt_att_unregister_disconnect(op->att, op->disconn_id);
 	bt_att_unref(op->att);
+	g_free(op->path);
 	free(op);
 }
 
@@ -1026,6 +1028,7 @@ static struct pending_op *pending_ccc_new(struct bt_att *att,
 	op->data.iov_len = sizeof(value);
 
 	op->att = bt_att_ref(att);
+	op->path = g_strdup(device_get_path(device));
 	op->attrib = attrib;
 	op->link_type = link_type;
 
@@ -2366,6 +2369,7 @@ done:
 
 
 static struct pending_op *pending_read_new(struct bt_att *att,
+					struct btd_device *device,
 					struct queue *owner_queue,
 					struct gatt_db_attribute *attrib,
 					unsigned int id, uint16_t offset)
@@ -2376,6 +2380,7 @@ static struct pending_op *pending_read_new(struct bt_att *att,
 
 	op->owner_queue = owner_queue;
 	op->att = bt_att_ref(att);
+	op->path = g_strdup(device_get_path(device));
 	op->attrib = attrib;
 	op->id = id;
 	op->offset = offset;
@@ -2391,11 +2396,8 @@ static struct pending_op *pending_read_new(struct bt_att *att,
 static void append_options(DBusMessageIter *iter, void *user_data)
 {
 	struct pending_op *op = user_data;
-	struct btd_device *device = att_get_device(op->att);
-	const char *path = device_get_path(device);
-	struct bt_gatt_server *server;
+	uint16_t mtu = bt_att_get_mtu(op->att);
 	const char *link;
-	uint16_t mtu;
 
 	switch (op->link_type) {
 	case BT_ATT_BREDR:
@@ -2409,7 +2411,7 @@ static void append_options(DBusMessageIter *iter, void *user_data)
 		break;
 	}
 
-	dict_append_entry(iter, "device", DBUS_TYPE_OBJECT_PATH, &path);
+	dict_append_entry(iter, "device", DBUS_TYPE_OBJECT_PATH, &op->path);
 	if (op->offset)
 		dict_append_entry(iter, "offset", DBUS_TYPE_UINT16,
 							&op->offset);
@@ -2418,9 +2420,6 @@ static void append_options(DBusMessageIter *iter, void *user_data)
 	if (op->prep_authorize)
 		dict_append_entry(iter, "prepare-authorize", DBUS_TYPE_BOOLEAN,
 							&op->prep_authorize);
-
-	server = btd_device_get_gatt_server(device);
-	mtu = bt_gatt_server_get_mtu(server);
 
 	dict_append_entry(iter, "mtu", DBUS_TYPE_UINT16, &mtu);
 }
@@ -2443,6 +2442,7 @@ static void read_setup_cb(DBusMessageIter *iter, void *user_data)
 }
 
 static struct pending_op *send_read(struct bt_att *att,
+					struct btd_device *device,
 					struct gatt_db_attribute *attrib,
 					GDBusProxy *proxy,
 					struct queue *owner_queue,
@@ -2451,7 +2451,7 @@ static struct pending_op *send_read(struct bt_att *att,
 {
 	struct pending_op *op;
 
-	op = pending_read_new(att, owner_queue, attrib, id, offset);
+	op = pending_read_new(att, device, owner_queue, attrib, id, offset);
 
 	if (g_dbus_proxy_method_call(proxy, "ReadValue", read_setup_cb,
 				read_reply_cb, op, pending_op_free) == TRUE)
@@ -2538,6 +2538,7 @@ done:
 }
 
 static struct pending_op *pending_write_new(struct bt_att *att,
+					struct btd_device *device,
 					struct queue *owner_queue,
 					struct gatt_db_attribute *attrib,
 					unsigned int id,
@@ -2554,6 +2555,7 @@ static struct pending_op *pending_write_new(struct bt_att *att,
 	op->data.iov_len = len;
 
 	op->att = bt_att_ref(att);
+	op->path = g_strdup(device_get_path(device));
 	op->owner_queue = owner_queue;
 	op->attrib = attrib;
 	op->id = id;
@@ -2571,6 +2573,7 @@ static struct pending_op *pending_write_new(struct bt_att *att,
 }
 
 static struct pending_op *send_write(struct bt_att *att,
+					struct btd_device *device,
 					struct gatt_db_attribute *attrib,
 					GDBusProxy *proxy,
 					struct queue *owner_queue,
@@ -2582,8 +2585,8 @@ static struct pending_op *send_write(struct bt_att *att,
 {
 	struct pending_op *op;
 
-	op = pending_write_new(att, owner_queue, attrib, id, value, len,
-					offset, is_characteristic,
+	op = pending_write_new(att, device, owner_queue, attrib, id, value,
+					len, offset, is_characteristic,
 					prep_authorize);
 
 	if (g_dbus_proxy_method_call(proxy, "WriteValue", write_setup_cb,
@@ -2879,6 +2882,7 @@ static void acquire_write_setup(DBusMessageIter *iter, void *user_data)
 
 static struct pending_op *acquire_write(struct external_chrc *chrc,
 					struct bt_att *att,
+					struct btd_device *device,
 					struct gatt_db_attribute *attrib,
 					unsigned int id,
 					const uint8_t *value, size_t len)
@@ -2886,8 +2890,8 @@ static struct pending_op *acquire_write(struct external_chrc *chrc,
 	struct pending_op *op;
 	bool acquiring = !queue_isempty(chrc->pending_writes);
 
-	op = pending_write_new(att, chrc->pending_writes, attrib, id, value,
-				len, 0, false, false);
+	op = pending_write_new(att, device, chrc->pending_writes, attrib, id,
+				value, len, 0, false, false);
 
 	if (acquiring)
 		return op;
@@ -3210,8 +3214,8 @@ static void desc_read_cb(struct gatt_db_attribute *attrib,
 		goto fail;
 	}
 
-	if (send_read(att, attrib, desc->proxy, desc->pending_reads, id,
-					offset))
+	if (send_read(att, device, attrib, desc->proxy, desc->pending_reads,
+					id, offset))
 		return;
 
 fail:
@@ -3242,7 +3246,7 @@ static void desc_write_cb(struct gatt_db_attribute *attrib,
 	if (opcode == BT_ATT_OP_PREP_WRITE_REQ) {
 		if (!btd_device_is_trusted(device) && !desc->prep_authorized &&
 						desc->req_prep_authorization)
-			send_write(att, attrib, desc->proxy,
+			send_write(att, device, attrib, desc->proxy,
 					desc->pending_writes, id, value, len,
 					offset, false, true);
 		else
@@ -3254,8 +3258,8 @@ static void desc_write_cb(struct gatt_db_attribute *attrib,
 	if (opcode == BT_ATT_OP_EXEC_WRITE_REQ)
 		desc->prep_authorized = false;
 
-	if (send_write(att, attrib, desc->proxy, desc->pending_writes, id,
-			value, len, offset, false, false))
+	if (send_write(att, device, attrib, desc->proxy, desc->pending_writes,
+			id, value, len, offset, false, false))
 		return;
 
 fail:
@@ -3334,8 +3338,8 @@ static void chrc_read_cb(struct gatt_db_attribute *attrib,
 		goto fail;
 	}
 
-	if (send_read(att, attrib, chrc->proxy, chrc->pending_reads, id,
-	       offset))
+	if (send_read(att, device, attrib, chrc->proxy, chrc->pending_reads,
+					id, offset))
 		return;
 
 fail:
@@ -3374,7 +3378,7 @@ static void chrc_write_cb(struct gatt_db_attribute *attrib,
 	if (opcode == BT_ATT_OP_PREP_WRITE_REQ) {
 		if (!btd_device_is_trusted(device) && !chrc->prep_authorized &&
 						chrc->req_prep_authorization)
-			send_write(att, attrib, chrc->proxy, queue,
+			send_write(att, device, attrib, chrc->proxy, queue,
 					id, value, len, offset,
 					true, true);
 		else
@@ -3398,11 +3402,11 @@ static void chrc_write_cb(struct gatt_db_attribute *attrib,
 	}
 
 	if (g_dbus_proxy_get_property(chrc->proxy, "WriteAcquired", &iter)) {
-		if (acquire_write(chrc, att, attrib, id, value, len))
+		if (acquire_write(chrc, att, device, attrib, id, value, len))
 			return;
 	}
 
-	if (send_write(att, attrib, chrc->proxy, queue, id, value, len,
+	if (send_write(att, device, attrib, chrc->proxy, queue, id, value, len,
 			offset, false, false))
 		return;
 
