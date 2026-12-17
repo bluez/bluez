@@ -1002,6 +1002,7 @@ static void pending_disconnect_cb(int err, void *user_data)
 {
 	struct pending_op *op = user_data;
 
+	queue_remove(op->owner_queue, op);
 	op->owner_queue = NULL;
 }
 
