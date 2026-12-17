@@ -2300,6 +2300,87 @@ def test_bap_broadcast_restart_two_sinks(hosts, restart_bluetoothd):
     broadcast_restart(hosts, restart_bluetoothd, "broadcast-source.bt", 1)
 
 
+HEADBAND = [("broadcast-sink.bt", (1, 2))]
+EARBUDS = [("broadcast-sink-left.bt", (1,)), ("broadcast-sink-right.bt", (2,))]
+
+
+def select_channels(sink, channels):
+    patterns = [CONFIGURED + BIS_TRANSPORT.format(bis) for bis in channels]
+    paths = [m[0].decode("utf-8") for m in expect_all(sink, patterns)]
+    sink.send(f"transport.select {' '.join(paths)}\n")
+    sink.expect(r"Enter bcode\[value/no\]:")
+    sink.send(f"{BCAST_CODE}\n")
+    acquired = r"Acquire successful: fd \d+ MTU 120:0\b"
+    active = [f"Transport {p} State: active" for p in paths]
+    expect_all(sink, [acquired] * len(paths) + active)
+    return paths
+
+
+def check_channels(sink, channels, paths):
+    assert sorted(all_transport_paths(sink)) == sorted(paths)
+    for channel, path in zip(channels, paths):
+        props = show_transport(sink, path)
+        assert props["State"] == "active", props
+        assert location(props) == channel, props
+        assert qos_values(props, BCAST_48_4_2_QOS) == BCAST_48_4_2_QOS, props
+
+
+def broadcast_sets(hosts, restart_bluetoothd, first, second):
+    host0, *peers = hosts
+    receivers = first + second
+
+    def broadcast():
+        source = start_bluetoothctl(host0, "broadcast-source-ac13.bt")
+        expect_all(source, [ACQUIRED, ACQUIRED])
+        for fd in (0, 1):
+            props = show_transport(source, f"/org/bluez/hci0/pac_bcast0/fd{fd}")
+            expected = BCAST_48_4_2_SOURCE_QOS
+            assert qos_values(props, expected) == expected, props
+        return source
+
+    def sync():
+        streams = [(s, c, select_channels(s, c)) for s, c in sinks]
+        # Check every receiver once the last one has joined the BIG.
+        for stream in streams:
+            check_channels(*stream)
+        return streams
+
+    source = broadcast()
+    sinks = [
+        (start_bluetoothctl(host, name), channels)
+        for host, (name, channels) in zip(peers, receivers, strict=True)
+    ]
+    streams = sync()
+    restart_bluetoothd(host0)
+    for sink, _, paths in streams:
+        expect_all(sink, [rf"DEL[^\r\n]*\] Transport {p}" for p in paths])
+    source.close()
+    source = broadcast()
+    streams = sync()
+
+    # Powering down the first set must not interrupt the other set.
+    for sink, _, paths in streams[: len(first)]:
+        sink.send("power off\n")
+        expect_all(sink, [rf"DEL[^\r\n]*\] Transport {p}" for p in paths])
+    for stream in streams[len(first) :]:
+        check_channels(*stream)
+
+
+@earbuds_host_config
+def test_bap_broadcast_two_headbands(hosts, restart_bluetoothd):
+    broadcast_sets(hosts, restart_bluetoothd, HEADBAND, HEADBAND)
+
+
+@host_config(*[[Bluetoothd(conf=BAP_CONF), Pexpect()] for _ in range(4)])
+def test_bap_broadcast_headband_earbuds(hosts, restart_bluetoothd):
+    broadcast_sets(hosts, restart_bluetoothd, HEADBAND, EARBUDS)
+
+
+@host_config(*[[Bluetoothd(conf=BAP_CONF), Pexpect()] for _ in range(5)])
+def test_bap_broadcast_two_earbud_pairs(hosts, restart_bluetoothd):
+    broadcast_sets(hosts, restart_bluetoothd, EARBUDS, EARBUDS)
+
+
 # The initiator also uses BR/EDR, e.g. a phone or computer streaming to
 # earbuds while discovering or being discovered by other devices
 DUAL_BAP_CONF = BAP_CONF.replace("ControllerMode = le\n", "")
