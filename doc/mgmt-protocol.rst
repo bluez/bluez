@@ -387,6 +387,14 @@ Timeout is the time in seconds and is only meaningful when Discoverable is set
 to 0x01 or 0x02. Providing a timeout with 0x00 return Invalid Parameters. For
 0x02, the timeout value is required.
 
+When the controller suspends, a nonzero timeout expires immediately. The
+controller becomes non-discoverable, the timeout is cancelled and a New
+Settings event is sent before the Controller Suspend event. Resuming the
+controller does not restore timed discoverability.
+
+General discoverable mode with a zero timeout remains configured across
+suspend and resume.
+
 This command is only available for BR/EDR capable controllers (e.g. not for
 single-mode LE ones). It will return Not Supported otherwise.
 
@@ -5335,6 +5343,9 @@ Controller Suspend (since 1.18)
 :Event Parameters:	Suspend_State (1 octet)
 
 This event indicates that the controller is suspended for host suspend.
+
+If a discoverable timeout was active, it expires on suspend as described
+in Set Discoverable.
 
 Possible values for the Suspend_State parameter:
 
