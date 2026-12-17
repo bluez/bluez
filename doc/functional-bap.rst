@@ -105,6 +105,24 @@ test_bap_unicast_transport_acquire
 	be established, as `bluetoothd` sets up the ISO listener on its own
 	when the stream is enabled.
 
+test_bap_unicast_ac4
+--------------------
+
+:Setup: Use ``client/scripts/bap-stereo-source.bt`` on host0 and
+	``client/scripts/bap-stereo-sink.bt`` on host1. Both endpoints
+	advertise two channels per stream. The source selects 48_3_2.
+
+:Steps:
+	1. Pair as in test_bap_unicast_transport_created.
+	2. On host0 run ``transport.acquire <transport>`` for the remote
+	   sink, then ``transport.list`` and ``transport.show <transport>``.
+
+:Expected: One active transport carries Front Left and Front Right
+	(location mask 0x03) on one CIS. LC3 uses 48 kHz, 7.5 ms frames
+	and 90 octets per channel. The SDU is 180 octets, the interval
+	is 7500 us, the maximum latency is 75 ms and the retransmission
+	count is 13.
+
 test_bap_unicast_transport_resume[0|0.1|1.0]
 ------------------------------------------
 
@@ -238,14 +256,16 @@ while it also scans for and pairs with a HoG keyboard, as in
 host0 runs `bluetoothd` with ``ExportClaimedServices = read-write`` in
 the ``[GATT]`` section, as for the HID host of **functional-hog(7)**.
 
-test_bap_unicast_hog[keyboard|mouse-music|voice|voice-32]
----------------------------------------------------------
+test_bap_unicast_hog[keyboard|mouse-music|stereo|voice|voice-32]
+----------------------------------------------------------------
 
-:Setup: As above, with either stream:
+:Setup: As above, with one of the following streams:
 
 	``music``
 		``client/scripts/bap-source-lc3.bt`` on the initiator and
 		``bap-sink-lc3.bt`` on the acceptor: stereo music on two CIS.
+	``stereo``
+		As in test_bap_unicast_ac4, both channels on one CIS.
 
 	``voice``
 		``client/scripts/bap-duplex-lc3.bt`` on both: a voice call on
@@ -259,8 +279,8 @@ test_bap_unicast_hog[keyboard|mouse-music|voice|voice-32]
 
 :Steps:
 	1. Pair the initiator with the acceptor. Use ``transport.acquire``
-	   for both sink transports for music, or just the sink for voice.
-	   The linked source is acquired with the sink.
+	   for both sinks for ``music`` or the only sink otherwise.
+	   For voice the linked source is acquired with the sink.
 	2. host2: start `bluetoothctl` with the HID device script.
 	3. Initiator: ``scan on``, then ``pair <host2 bdaddr>`` once found,
 	   while streaming.
@@ -278,6 +298,7 @@ test_bap_unicast_hog[keyboard|mouse-music|voice|voice-32]
 	5. Each report is notified to the initiator, in order.
 	6. All the transports are still ``State: active``. For ``voice-32``
 	   both directions report ``QoS.Interval`` 7500 and ``QoS.SDU`` 60.
+	   For ``stereo`` repeat the AC 4 checks after the last report.
 
 :Notes: Checks scanning, connecting a second device and HID traffic
 	run alongside an established CIS stream without disturbing it.
@@ -775,6 +796,38 @@ test_bap_broadcast_restart_two_sinks
 :Expected: As test_bap_broadcast_restart, on both sinks: both lose the
 	BIG, although they are synchronized to the same BIS, and both
 	synchronize to the broadcast again.
+
+Concurrent broadcast receivers
+------------------------------
+
+:Setup: Start ``client/scripts/broadcast-source-ac13.bt`` on host0.
+	Use a separate host for each sink. A headband runs
+	``broadcast-sink.bt`` and takes both BIS. An earbud pair runs
+	``broadcast-sink-left.bt`` for BIS 1 and ``broadcast-sink-right.bt``
+	for BIS 2. Start the following receivers in order:
+
+	``test_bap_broadcast_two_headbands``
+		Two headbands.
+	``test_bap_broadcast_headband_earbuds``
+		One headband and one earbud pair.
+	``test_bap_broadcast_two_earbud_pairs``
+		Two earbud pairs.
+
+:Steps:
+	1. On each sink run ``transport.select`` with its transport paths
+	   and supply the broadcast code as in the AC 13 test. Once all
+	   sinks have joined, run ``transport.list`` and ``transport.show``
+	   for each path.
+	2. Restart `bluetoothd` on host0, run the source script again and
+	   repeat step 1 without restarting the sinks.
+	3. Run ``power off`` on every host of the first receiver set.
+	   Check the transports of the second set again.
+
+:Expected: Each sink has only its assigned channels active, with the
+	48_4_2 QoS of test_bap_broadcast_ac13_transport_acquire and a read
+	MTU of 120 per BIS. All transports disappear when the source stops
+	and can be reacquired after restart. Powering down the first set
+	removes its transports while the second set stays active.
 
 TRUE WIRELESS BROADCAST
 =======================
