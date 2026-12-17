@@ -602,6 +602,14 @@ unit_tests += unit/test-mainloop
 unit_test_mainloop_SOURCES = unit/test-mainloop.c
 unit_test_mainloop_LDADD = src/libshared-mainloop.la
 
+if TESTING
+unit_tests += unit/test-btvirt-timeout
+
+unit_test_btvirt_timeout_SOURCES = unit/test-mainloop.c emulator/timeout.c \
+				emulator/timetravel.h emulator/timetravel.c
+unit_test_btvirt_timeout_LDADD = src/libshared-mainloop.la
+endif
+
 unit_tests += unit/test-eir
 
 unit_test_eir_SOURCES = unit/test-eir.c src/eir.c src/uuid-helper.c
