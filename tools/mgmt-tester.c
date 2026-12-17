@@ -1456,6 +1456,20 @@ static const struct generic_data set_discoverable_on_timeout_success_test_1 = {
 	.expect_hci_len = sizeof(set_discoverable_on_scan_enable_param),
 };
 
+static const struct hci_cmd_data discoverable_timeout_hci_cmds[] = {
+	{
+		.opcode = BT_HCI_CMD_WRITE_SCAN_ENABLE,
+		.len = sizeof(set_discoverable_on_scan_enable_param),
+		.param = set_discoverable_on_scan_enable_param,
+	},
+	{
+		.opcode = BT_HCI_CMD_WRITE_SCAN_ENABLE,
+		.len = sizeof(set_discoverable_off_scan_enable_param),
+		.param = set_discoverable_off_scan_enable_param,
+	},
+	{},
+};
+
 static const struct generic_data set_discoverable_on_timeout_success_test_2 = {
 	.setup_settings = settings_powered_connectable,
 	.send_opcode = MGMT_OP_SET_DISCOVERABLE,
@@ -1468,9 +1482,7 @@ static const struct generic_data set_discoverable_on_timeout_success_test_2 = {
 					MGMT_SETTING_BREDR,
 	.expect_param = set_discoverable_on_settings_param_2,
 	.expect_len = sizeof(set_discoverable_on_settings_param_2),
-	.expect_hci_command = BT_HCI_CMD_WRITE_SCAN_ENABLE,
-	.expect_hci_param = set_discoverable_on_scan_enable_param,
-	.expect_hci_len = sizeof(set_discoverable_on_scan_enable_param),
+	.expect_hci_list = discoverable_timeout_hci_cmds,
 };
 
 static uint8_t set_discov_on_le_param[] = { 0x0b, 0x06, 0x00, 0x00 };
