@@ -84,6 +84,8 @@ struct test_data {
 	uint16_t suspended_cmd;
 	bool adv_rpa;
 	uint8_t random_addr[6];
+	uint8_t previous_rpa[6];
+	bool rotate_rpa;
 	bool instance_enabled;
 	bool discov_expired;
 	bool advertising;
@@ -14677,6 +14679,11 @@ static void discov_refresh_cmd(uint16_t opcode, const void *param,
 		set = (const void *) (enable + 1);
 		if (set->handle) {
 			data->instance_enabled = set->handle == 1;
+
+			if (data->previous_rpa[5] && data->advertising &&
+						data->instance_enabled)
+				tester_test_passed();
+
 			return;
 		}
 
@@ -14708,8 +14715,20 @@ static void discov_refresh_cmd(uint16_t opcode, const void *param,
 
 	data->advertising = true;
 
-	if (!test->setup_adv_sets)
+	if (data->previous_rpa[5]) {
+		if (!memcmp(data->previous_rpa, data->random_addr,
+						sizeof(data->random_addr))) {
+			tester_warn("Advertising address did not rotate");
+			tester_test_failed();
+			return;
+		}
+
+		/* Wait for the other advertising set to be restored too. */
+		if (data->instance_enabled)
+			tester_test_passed();
+	} else if (!test->setup_adv_sets) {
 		test_condition_complete(data);
+	}
 }
 
 static void discov_stopped(uint8_t status, uint16_t length,
@@ -14722,6 +14741,17 @@ static void discov_stopped(uint8_t status, uint16_t length,
 			data->instance_enabled != (test->setup_adv_sets > 1)) {
 		tester_warn("Advertising sets not restored");
 		tester_test_failed();
+		return;
+	}
+
+	if (data->rotate_rpa) {
+		/* Require another address update for handle 0 after resume. */
+		memcpy(data->previous_rpa, data->random_addr,
+						sizeof(data->random_addr));
+		memset(data->random_addr, 0, sizeof(data->random_addr));
+		data->advertising = false;
+		data->instance_enabled = false;
+		data->adv_rpa = false;
 		return;
 	}
 
@@ -14822,6 +14852,24 @@ static void test_discov_refresh(const void *test_data)
 				sizeof(set_discoverable_timeout_1_param),
 				set_discoverable_timeout_1_param,
 				discov_refresh_enabled, data, NULL);
+}
+
+static void test_discov_rotate(const void *test_data)
+{
+	struct test_data *data = tester_get_data();
+	struct vhci *vhci = hciemu_get_vhci(data->hciemu);
+	int err;
+
+	/* The shortest RPA timeout accepted by the kernel is 30 seconds. */
+	err = vhci_set_rpa_timeout(vhci, 30);
+	if (err) {
+		tester_warn("Unable to set RPA timeout: %s", strerror(-err));
+		tester_test_abort();
+		return;
+	}
+
+	data->rotate_rpa = true;
+	test_discov_refresh(test_data);
 }
 
 #define MAX_COREDUMP_BUF_LEN	512
@@ -17047,6 +17095,9 @@ int main(int argc, char *argv[])
 	test_bredrle50_full("Set discoverable - Refresh RPA with two sets",
 				&discov_multi, setup_command_generic,
 				test_discov_refresh, 5);
+	test_bredrle50_full("Set discoverable - Rotate RPA with two sets",
+				&discov_multi, setup_command_generic,
+				test_discov_rotate, 40);
 
 	test_bredrle50_full("Resume - Expire discoverable timeout on suspend",
 				&suspend_discov_timeout, NULL,

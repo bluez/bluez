@@ -308,6 +308,15 @@ int vhci_set_force_static_address(struct vhci *vhci, bool enable)
 							sizeof(val));
 }
 
+int vhci_set_rpa_timeout(struct vhci *vhci, uint16_t seconds)
+{
+	char val[6];
+
+	snprintf(val, sizeof(val), "%u", seconds);
+
+	return vhci_debugfs_write(vhci, "rpa_timeout", val, strlen(val));
+}
+
 int vhci_set_quirk_simultaneous_discovery(struct vhci *vhci, bool enable)
 {
 	char val;
