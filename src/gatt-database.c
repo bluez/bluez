@@ -130,6 +130,7 @@ struct external_chrc {
 	struct gatt_db_attribute *ccc;
 	struct queue *pending_reads;
 	struct queue *pending_writes;
+	struct queue *pending_calls;
 	unsigned int ntfy_cnt;
 	bool prep_authorized;
 	bool req_prep_authorization;
@@ -490,6 +491,7 @@ static void chrc_free(void *data)
 
 	queue_destroy(chrc->pending_reads, cancel_pending_read);
 	queue_destroy(chrc->pending_writes, cancel_pending_write);
+	queue_destroy(chrc->pending_calls, cancel_pending_write);
 
 	g_free(chrc->path);
 
@@ -1943,6 +1945,7 @@ static struct external_chrc *chrc_create(struct gatt_app *app,
 	chrc = new0(struct external_chrc, 1);
 	chrc->pending_reads = queue_new();
 	chrc->pending_writes = queue_new();
+	chrc->pending_calls = queue_new();
 
 	chrc->path = g_strdup(path);
 	if (!chrc->path)
@@ -3050,7 +3053,8 @@ static uint8_t ccc_write_cb(struct pending_op *op, void *user_data)
 	if (g_dbus_proxy_get_property(chrc->proxy, "NotifyAcquired", &iter)) {
 		op->data.iov_base = (void *) chrc;
 		op->data.iov_len = sizeof(chrc);
-		op->owner_queue = chrc->pending_writes;
+		op->owner_queue = chrc->pending_calls;
+		queue_push_tail(chrc->pending_calls, op);
 		if (g_dbus_proxy_method_call(chrc->proxy, "AcquireNotify",
 						acquire_notify_setup,
 						acquire_notify_reply,
