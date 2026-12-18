@@ -1388,11 +1388,13 @@ def test_bass_past_transport_acquire(hosts):
 # Key shared by the members of the set, see [CSIS] in main.conf
 SIRK = "861FAE703ED681F0C50B34155B6434FB"
 
-# A set is exposed under the SIRK of its members, in reverse byte order
-SET_PATH = "set_" + bytes.fromhex(SIRK)[::-1].hex()
+
+def set_path(sirk):
+    """A set is exposed under its members' SIRK in reverse byte order."""
+    return "set_" + bytes.fromhex(sirk)[::-1].hex()
 
 
-def csip_conf(rank):
+def csip_conf(rank, sirk=SIRK):
     """
     Configuration of a member of a coordinated set: the key and the size
     describe the set, so they are the same for every member, while the
@@ -1400,7 +1402,7 @@ def csip_conf(rank):
     """
     return BAP_CONF + f"""
 [CSIS]
-SIRK = {SIRK}
+SIRK = {sirk}
 Encryption = true
 Size = 2
 Rank = {rank}
@@ -1505,6 +1507,7 @@ def pair_set(
     extra=(),
     failures=FAILURES,
     others=(),
+    sirk=SIRK,
 ):
     """
     Pair the members of a coordinated set, host1 and host2, from a clean
@@ -1564,7 +1567,7 @@ def pair_set(
         initiator,
         [
             "Pairing successful",
-            f"DeviceSet /org/bluez/hci0/{SET_PATH}",
+            f"DeviceSet /org/bluez/hci0/{set_path(sirk)}",
             f"Device {host2.bdaddr.upper()} Bonded: yes",
             CONFIGURED + TRANSPORT.format(dev_addr(host1)),
             CONFIGURED + TRANSPORT.format(dev_addr(host2)),
@@ -1717,7 +1720,7 @@ def test_bap_unicast_set_disconnect(set_hosts):
     )
 
     # The member that came back is still part of the set
-    info(initiator, host2, [rf"\tSets.Key: /org/bluez/hci0/{SET_PATH}"])
+    info(initiator, host2, [rf"\tSets.Key: /org/bluez/hci0/{set_path(SIRK)}"])
 
 
 @set_host_config
@@ -2379,6 +2382,104 @@ def test_bap_broadcast_headband_earbuds(hosts, restart_bluetoothd):
 @host_config(*[[Bluetoothd(conf=BAP_CONF), Pexpect()] for _ in range(5)])
 def test_bap_broadcast_two_earbud_pairs(hosts, restart_bluetoothd):
     broadcast_sets(hosts, restart_bluetoothd, EARBUDS, EARBUDS)
+
+
+SECOND_SIRK = "F89C121D8F1B3A946F71E42AC5742086"
+
+
+def pair_earbuds(host0, initiator, peers, sirk):
+    left = start_bluetoothctl(peers[0], "bap-sink-lc3-left.bt")
+    right = start_bluetoothctl(peers[1], "bap-sink-lc3-right.bt")
+    for member in (left, right):
+        member.expect("Advertising object registered", timeout=REPLY_TIMEOUT)
+    groups = pair_set(host0, *peers, initiator, left, right, sirk=sirk)
+    return [m[0].decode("utf-8") for m in groups[3:]]
+
+
+def share_audio(hosts):
+    host0, *peers = hosts
+    initiator = start_bluetoothctl(host0, "bap-share-source.bt")
+    first = pair_earbuds(host0, initiator, peers[:2], SIRK)
+    if len(peers) == 3:
+        headband = start_bluetoothctl(peers[2], "bap-share-headband.bt")
+        pair_le(host0, initiator, peers[2], headband)
+        pattern = CONFIGURED + TRANSPORT.format(dev_addr(peers[2]))
+        second = [expect_all(initiator, [pattern])[0][0].decode("utf-8")]
+        receivers = EARBUDS + HEADBAND
+    else:
+        second = pair_earbuds(host0, initiator, peers[2:], SECOND_SIRK)
+        receivers = EARBUDS + EARBUDS
+
+    paths = first + second
+    assert sorted(all_transport_paths(initiator)) == sorted(paths)
+    cis = set()
+    for path, (_, channels) in zip(paths, receivers, strict=True):
+        props = show_transport(initiator, path)
+        cis.add((props["QoS.CIG"], props["QoS.CIS"]))
+        assert location(props) == sum(channels), props
+        assert props["Configuration.Sampling Frequency"].startswith("48 Khz")
+        assert props["Configuration.Frame Length"].startswith("120 ")
+        expected = {
+            "QoS.Interval": 10000,
+            "QoS.SDU": 120 * len(channels),
+            "QoS.Latency": 100,
+            "QoS.Retransmissions": 13,
+        }
+        assert qos_values(props, expected) == expected, props
+
+    assert len(cis) == len(paths)
+    acquire_all(initiator, paths, cis=len(paths))
+    initiator.send(f"transport.release {' '.join(paths)}\n")
+    idle = [f"Transport {p} State: idle" for p in paths]
+    expect_all(initiator, ["Release successful"] * len(paths) + idle)
+
+    # Keep the bonds, but drop the ACLs so the receivers synchronize
+    # autonomously rather than waiting for a sync transfer.
+    for peer in peers:
+        initiator.send(f"disconnect {peer.bdaddr.upper()}\n")
+        expect_all(initiator, [f"Device {peer.bdaddr.upper()} Connected: no"])
+
+    source = start_bluetoothctl(host0, "bap-share-broadcast.bt")
+    # Unicast has already allocated transport numbers on this adapter.
+    pattern = CONFIGURED + r"Transport (/org/bluez/hci0/pac_bcast0/fd\d+)"
+    bis = [m[0].decode("utf-8") for m in expect_all(source, [pattern] * 2)]
+    source.send(f"transport.acquire {' '.join(bis)}\n")
+    expect_all(source, [ACQUIRED, ACQUIRED])
+    for path in bis:
+        props = show_transport(source, path)
+        expected = BCAST_48_4_2_SOURCE_QOS
+        assert qos_values(props, expected) == expected, props
+
+    streams = []
+    for peer, (name, channels) in zip(peers, receivers, strict=True):
+        sink = start_bluetoothctl(peer, name)
+        streams.append((sink, channels, select_channels(sink, channels)))
+
+    for stream in streams:
+        check_channels(*stream)
+    for peer in peers:
+        info(initiator, peer, [r"\tBonded: yes"])
+
+
+@host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+)
+def test_bap_share_headband_earbuds(hosts):
+    share_audio(hosts)
+
+
+@host_config(
+    [Bluetoothd(conf=BAP_CONF), Pexpect()],
+    [Bluetoothd(conf=csip_conf(1)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(1, SECOND_SIRK)), Pexpect()],
+    [Bluetoothd(conf=csip_conf(2, SECOND_SIRK)), Pexpect()],
+)
+def test_bap_share_two_earbud_pairs(hosts):
+    share_audio(hosts)
 
 
 # The initiator also uses BR/EDR, e.g. a phone or computer streaming to

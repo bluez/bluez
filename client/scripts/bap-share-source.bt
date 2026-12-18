@@ -1,0 +1,15 @@
+power on
+# LC3: 48 kHz, 10 ms, one or two channels, 120 octets per channel
+endpoint.register 00002bcb-0000-1000-8000-00805f9b34fb 0x06 custom
+3 1 128 0 2 2 2 2 3 3 5 4 120 0 120 0
+# No metadata, auto accept, unlimited transports, Front Left and Right
+n
+y
+a
+3
+# Supported and available contexts, automatic CIG and CIS
+0x0fff
+0x0fff
+a
+a
+endpoint.presets /local/endpoint/ep0 48_4_2
