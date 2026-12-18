@@ -1,0 +1,23 @@
+power on
+# Configure both BIS of an AC 13 broadcast after unicast playback.
+endpoint.register 00001852-0000-1000-8000-00805f9b34fb 0x06
+y
+a
+3
+4
+# BIG 1, automatic BIS and sync factor, Front Left, Media
+endpoint.config /org/bluez/hci0/pac_bcast0 /local/endpoint/ep0 48_4_2
+1
+a
+a
+1
+0x03 0x02 0x04 0x00
+# Front Right in the same BIG
+endpoint.config /org/bluez/hci0/pac_bcast0 /local/endpoint/ep0 48_4_2
+1
+a
+a
+2
+0x03 0x02 0x04 0x00
+# transport.acquire <left> <right> using the two SetConfiguration paths.
+# Earlier unicast transport allocations determine their fd numbers.

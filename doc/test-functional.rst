@@ -674,6 +674,8 @@ test_bap_broadcast_restart_two_sinks         Two sinks of the same BIS synchroni
 test_bap_broadcast_two_headbands             Two dual-BIS sinks
 test_bap_broadcast_headband_earbuds          Headband and earbud pair
 test_bap_broadcast_two_earbud_pairs          Two earbud pairs sharing a BIG
+test_bap_share_headband_earbuds              Switch earbuds and headband to BIS
+test_bap_share_two_earbud_pairs              Switch two earbud pairs to BIS
 test_bap_broadcast_earbuds_transport_created Two earbuds synchronize to one broadcast
 test_bap_broadcast_earbuds_transport_acquire The broadcast transports of two earbuds can be acquired
 test_bass_past_transport_acquire             Broadcast Assistant transfers the broadcast with PAST
