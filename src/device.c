@@ -2569,7 +2569,6 @@ static void add_service_data(void *data, void *user_data)
 	struct eir_sd *sd = data;
 	struct btd_device *dev = user_data;
 	bt_uuid_t uuid;
-	struct queue *q;
 
 	if (bt_string_to_uuid(&uuid, sd->uuid) < 0)
 		return;
@@ -2577,10 +2576,19 @@ static void add_service_data(void *data, void *user_data)
 	if (!bt_ad_add_service_data(dev->ad, &uuid, sd->data, sd->data_len))
 		return;
 
-	q = queue_new();
-	queue_push_tail(q, sd->uuid);
-	device_add_eir_uuids(dev, q);
-	queue_destroy(q, NULL);
+	if (dev->bredr_state.svc_resolved || dev->le_state.svc_resolved) {
+		/* Broadcast Audio Announcements are only advertised, so
+		 * resolving SDP or GATT services cannot discover them.
+		 */
+		if (!bt_uuid_strcmp(sd->uuid, BCAA_SERVICE_UUID))
+			btd_device_add_uuid(dev, sd->uuid);
+	} else {
+		struct queue *q = queue_new();
+
+		queue_push_tail(q, sd->uuid);
+		device_add_eir_uuids(dev, q);
+		queue_destroy(q, NULL);
+	}
 
 	g_dbus_emit_property_changed(dbus_conn, dev->path,
 					DEVICE_INTERFACE, "ServiceData");
