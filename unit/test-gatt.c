@@ -485,13 +485,13 @@ static gboolean test_handler(GIOChannel *channel, GIOCondition cond,
 	ssize_t len;
 	int fd;
 
-	pdu = &context->data->pdu_list[context->pdu_offset++];
-
 	if (cond & (G_IO_NVAL | G_IO_ERR | G_IO_HUP)) {
 		context->source = 0;
 		g_print("%s: cond %x\n", __func__, cond);
 		return FALSE;
 	}
+
+	pdu = &context->data->pdu_list[context->pdu_offset++];
 
 	fd = g_io_channel_unix_get_fd(channel);
 
@@ -2080,6 +2080,42 @@ static struct context *create_server_context(gconstpointer data)
 static void test_server(gconstpointer data)
 {
 	create_server_context(data);
+}
+
+static void pending_read_cb(struct gatt_db_attribute *attrib, unsigned int id,
+				uint16_t offset, uint8_t opcode,
+				struct bt_att *att, void *user_data)
+{
+	/* Never completes */
+}
+
+static void pending_disconnect_cb(int err, void *user_data)
+{
+	struct context *context = user_data;
+
+	/* Cancels the pending read */
+	gatt_db_clear(context->server_db);
+
+	context_quit(context);
+}
+
+static void test_server_disconnect_pending(gconstpointer data)
+{
+	struct context *context = create_server_context(data);
+	struct gatt_db_attribute *service;
+	bt_uuid_t uuid;
+
+	bt_uuid16_create(&uuid, 0x1800);
+	service = gatt_db_add_service(context->server_db, &uuid, true, 3);
+
+	bt_uuid16_create(&uuid, GATT_CHARAC_DEVICE_NAME);
+	gatt_db_service_add_characteristic(service, &uuid, BT_ATT_PERM_READ,
+						BT_GATT_CHRC_PROP_READ,
+						pending_read_cb, NULL, NULL);
+	gatt_db_service_set_active(service, true);
+
+	bt_att_register_disconnect(context->att, pending_disconnect_cb,
+							context, NULL);
 }
 
 static uint8_t server_authorize_cb(struct bt_att *att, uint8_t opcode,
@@ -5611,6 +5647,14 @@ int main(int argc, char *argv[])
 			raw_pdu(0x03, 0x00, 0x02),
 			raw_pdu(0x12, 0x03, 0x00, 0x01),
 			raw_pdu(0x01, 0x12, 0x03, 0x00, 0x0f));
+
+	/* A second request while one is pending disconnects the bearer */
+	define_test_server("/robustness/disconnect-pending-read",
+			test_server_disconnect_pending, gatt_db_new(), NULL,
+			raw_pdu(0x03, 0x00, 0x02),
+			raw_pdu(0x0a, 0x03, 0x00),
+			raw_pdu(),
+			raw_pdu(0x0a, 0x03, 0x00));
 
 	return tester_run();
 }
