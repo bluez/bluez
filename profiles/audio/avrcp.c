@@ -53,6 +53,7 @@
 #include "avctp.h"
 #include "avrcp.h"
 #include "avrcp-parse.h"
+#include "avrcp-cover-art.h"
 #include "control.h"
 #include "media.h"
 #include "player.h"
@@ -198,6 +199,7 @@ struct avrcp_server {
 	uint32_t ct_record_id;
 	GSList *players;
 	GSList *sessions;
+	struct avrcp_cover_art *cover_art;
 };
 
 struct pending_pdu {
@@ -358,32 +360,61 @@ static void avrcp_register_notification(struct avrcp *session, uint8_t event);
 static GList *player_list_settings(struct avrcp_player *player);
 static void avrcp_get_play_status(struct avrcp *session);
 
-static void avrcp_browsing_record(sdp_record_t *record, sdp_data_t *version)
+static void avrcp_add_protos_record(sdp_record_t *record,
+					sdp_data_t *version, bool browsing,
+					uint16_t obex_psm)
 {
-	sdp_list_t *apseq;
-	uuid_t l2cap, avctp;
-	sdp_list_t *aproto, *proto[2];
-	sdp_data_t *psm;
+	sdp_list_t *aproto = NULL, *browsing_seq = NULL, *obex_seq = NULL;
+	sdp_list_t *browsing_proto[2] = { NULL, NULL };
+	sdp_list_t *obex_proto[2] = { NULL, NULL };
+	uuid_t l2cap, avctp, obex;
+	sdp_data_t *browsing_psm = NULL, *obex_psm_data = NULL;
 	uint16_t ap = AVCTP_BROWSING_PSM;
 
 	sdp_uuid16_create(&l2cap, L2CAP_UUID);
-	proto[0] = sdp_list_append(NULL, &l2cap);
-	psm = sdp_data_alloc(SDP_UINT16, &ap);
-	proto[0] = sdp_list_append(proto[0], psm);
-	apseq = sdp_list_append(NULL, proto[0]);
 
-	sdp_uuid16_create(&avctp, AVCTP_UUID);
-	proto[1] = sdp_list_append(NULL, &avctp);
-	proto[1] = sdp_list_append(proto[1], version);
-	apseq = sdp_list_append(apseq, proto[1]);
+	if (browsing) {
+		browsing_proto[0] = sdp_list_append(NULL, &l2cap);
+		browsing_psm = sdp_data_alloc(SDP_UINT16, &ap);
+		browsing_proto[0] = sdp_list_append(browsing_proto[0],
+								browsing_psm);
+		browsing_seq = sdp_list_append(NULL, browsing_proto[0]);
 
-	aproto = sdp_list_append(NULL, apseq);
-	sdp_set_add_access_protos(record, aproto);
+		sdp_uuid16_create(&avctp, AVCTP_UUID);
+		browsing_proto[1] = sdp_list_append(NULL, &avctp);
+		browsing_proto[1] = sdp_list_append(browsing_proto[1],
+								version);
+		browsing_seq = sdp_list_append(browsing_seq,
+							browsing_proto[1]);
 
-	free(psm);
-	sdp_list_free(proto[0], NULL);
-	sdp_list_free(proto[1], NULL);
-	sdp_list_free(apseq, NULL);
+		aproto = sdp_list_append(aproto, browsing_seq);
+	}
+
+	/* Cover Art: L2CAP PSM of the BIP responder and OBEX */
+	if (obex_psm) {
+		obex_proto[0] = sdp_list_append(NULL, &l2cap);
+		obex_psm_data = sdp_data_alloc(SDP_UINT16, &obex_psm);
+		obex_proto[0] = sdp_list_append(obex_proto[0], obex_psm_data);
+		obex_seq = sdp_list_append(NULL, obex_proto[0]);
+
+		sdp_uuid16_create(&obex, OBEX_UUID);
+		obex_proto[1] = sdp_list_append(NULL, &obex);
+		obex_seq = sdp_list_append(obex_seq, obex_proto[1]);
+
+		aproto = sdp_list_append(aproto, obex_seq);
+	}
+
+	if (aproto)
+		sdp_set_add_access_protos(record, aproto);
+
+	free(browsing_psm);
+	free(obex_psm_data);
+	sdp_list_free(browsing_proto[0], NULL);
+	sdp_list_free(browsing_proto[1], NULL);
+	sdp_list_free(obex_proto[0], NULL);
+	sdp_list_free(obex_proto[1], NULL);
+	sdp_list_free(browsing_seq, NULL);
+	sdp_list_free(obex_seq, NULL);
 	sdp_list_free(aproto, NULL);
 }
 
@@ -439,7 +470,7 @@ static sdp_record_t *avrcp_ct_record(bool browsing)
 	/* Additional Protocol Descriptor List */
 	if (browsing) {
 		feat |= AVRCP_FEATURE_BROWSING;
-		avrcp_browsing_record(record, version);
+		avrcp_add_protos_record(record, version, true, 0);
 	}
 
 	/* Bluetooth Profile Descriptor List */
@@ -466,7 +497,7 @@ static sdp_record_t *avrcp_ct_record(bool browsing)
 	return record;
 }
 
-static sdp_record_t *avrcp_tg_record(bool browsing)
+static sdp_record_t *avrcp_tg_record(bool browsing, uint16_t obex_psm)
 {
 	sdp_list_t *svclass_id, *pfseq, *apseq, *root;
 	uuid_t root_uuid, l2cap, avctp, avrtg;
@@ -512,10 +543,13 @@ static sdp_record_t *avrcp_tg_record(bool browsing)
 	sdp_set_access_protos(record, aproto_control);
 
 	/* Additional Protocol Descriptor List */
-	if (browsing) {
+	if (browsing)
 		feat |= AVRCP_FEATURE_BROWSING;
-		avrcp_browsing_record(record, version);
-	}
+
+	if (obex_psm)
+		feat |= AVRCP_FEATURE_TG_COVERT_ART;
+
+	avrcp_add_protos_record(record, version, browsing, obex_psm);
 
 	/* Bluetooth Profile Descriptor List */
 	sdp_uuid16_create(&profile[0].uuid, AV_REMOTE_PROFILE_ID);
@@ -877,10 +911,27 @@ static const char *metadata_to_str(uint32_t id)
 	return NULL;
 }
 
+static const char *player_get_img_handle(struct avrcp_player *player)
+{
+	const char *path;
+
+	if (!player || !player->cb->get_cover_art)
+		return NULL;
+
+	path = player->cb->get_cover_art(player->user_data);
+	if (!path)
+		return NULL;
+
+	return avrcp_cover_art_get_handle(player->server->cover_art, path);
+}
+
 static const char *player_get_metadata(struct avrcp_player *player,
 								uint32_t id)
 {
 	const char *key;
+
+	if (id == AVRCP_MEDIA_ATTRIBUTE_IMG_HANDLE)
+		return player_get_img_handle(player);
 
 	key = metadata_to_str(id);
 	if (key == NULL)
@@ -1215,6 +1266,16 @@ static GList *player_list_metadata(struct avrcp_player *player)
 	return attrs;
 }
 
+/*
+ * The image handle is only given to a controller connected to the Cover
+ * Art responder.
+ */
+static bool session_cover_art_connected(struct avrcp *session)
+{
+	return avrcp_cover_art_is_connected(session->server->cover_art,
+					device_get_address(session->dev));
+}
+
 static uint8_t avrcp_handle_get_element_attributes(struct avrcp *session,
 						struct avrcp_header *pdu,
 						uint8_t transaction)
@@ -1241,9 +1302,17 @@ static uint8_t avrcp_handle_get_element_attributes(struct avrcp *session,
 		 * title must be returned if there's a track selected.
 		 */
 		attr_ids = player_list_metadata(player);
+
+		if (session_cover_art_connected(session) &&
+					player_get_img_handle(player))
+			attr_ids = g_list_append(attr_ids, GUINT_TO_POINTER(
+					AVRCP_MEDIA_ATTRIBUTE_IMG_HANDLE));
+
 		len = g_list_length(attr_ids);
 	} else {
+		bool cover_art = session_cover_art_connected(session);
 		unsigned int i;
+
 		for (i = 0, len = 0, attr_ids = NULL; i < nattr; i++) {
 			uint32_t id;
 
@@ -1252,6 +1321,10 @@ static uint8_t avrcp_handle_get_element_attributes(struct avrcp *session,
 			/* Don't add invalid attributes */
 			if (id == AVRCP_MEDIA_ATTRIBUTE_ILLEGAL ||
 					id > AVRCP_MEDIA_ATTRIBUTE_LAST)
+				continue;
+
+			if (id == AVRCP_MEDIA_ATTRIBUTE_IMG_HANDLE &&
+								!cover_art)
 				continue;
 
 			len++;
@@ -4643,6 +4716,8 @@ static struct avrcp_server *avrcp_server_register(struct btd_adapter *adapter)
 
 static void avrcp_server_unregister(struct avrcp_server *server)
 {
+	avrcp_cover_art_free(server->cover_art);
+
 	g_slist_free_full(server->sessions, g_free);
 	g_slist_free_full(server->players, player_destroy);
 
@@ -4939,6 +5014,9 @@ static void avrcp_target_server_remove(struct btd_profile *p,
 		server->tg_record_id = 0;
 	}
 
+	avrcp_cover_art_free(server->cover_art);
+	server->cover_art = NULL;
+
 	if (server->ct_record_id == 0)
 		avrcp_server_unregister(server);
 }
@@ -4960,7 +5038,11 @@ static int avrcp_target_server_probe(struct btd_profile *p,
 		return -EPROTONOSUPPORT;
 
 done:
-	record = avrcp_tg_record(server->browsing);
+	if (btd_opts.avrcp.cover_art && !server->cover_art)
+		server->cover_art = avrcp_cover_art_new(adapter);
+
+	record = avrcp_tg_record(server->browsing,
+				avrcp_cover_art_get_psm(server->cover_art));
 	if (!record) {
 		error("Unable to allocate new service record");
 		avrcp_target_server_remove(p, adapter);
