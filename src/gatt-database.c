@@ -160,6 +160,7 @@ struct pending_op {
 	struct iovec data;
 	bool is_characteristic;
 	bool prep_authorize;
+	bool queued;	/* Waits for AcquireWrite without a call of its own */
 };
 
 struct notify {
@@ -1002,6 +1003,13 @@ static void pending_disconnect_cb(int err, void *user_data)
 {
 	struct pending_op *op = user_data;
 
+	/* No reply will free a write queued behind AcquireWrite */
+	if (op->queued) {
+		pending_op_free(op);
+		return;
+	}
+
+	queue_remove(op->owner_queue, op);
 	op->owner_queue = NULL;
 }
 
@@ -2602,6 +2610,7 @@ static void flush_pending_write(void *data, void *user_data)
 
 	/* In pending_writes it would hold back the next AcquireWrite */
 	op->owner_queue = chrc->pending_calls;
+	op->queued = false;
 	queue_push_tail(chrc->pending_calls, op);
 
 	if (g_dbus_proxy_method_call(chrc->proxy, "WriteValue", write_setup_cb,
@@ -2888,8 +2897,10 @@ static struct pending_op *acquire_write(struct external_chrc *chrc,
 	op = pending_write_new(att, chrc->pending_writes, attrib, id, value,
 				len, 0, false, false);
 
-	if (acquiring)
+	if (acquiring) {
+		op->queued = true;
 		return op;
+	}
 
 	if (g_dbus_proxy_method_call(chrc->proxy, "AcquireWrite",
 					acquire_write_setup,
