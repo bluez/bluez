@@ -2060,6 +2060,42 @@ static void test_client_cancel_features(gconstpointer data)
 	context_quit(context);
 }
 
+static void skip_features_read_cb(bool success, uint8_t att_ecode,
+					const uint8_t *value, uint16_t length,
+					void *user_data)
+{
+	struct context *context = user_data;
+
+	g_assert(success);
+
+	context_quit(context);
+}
+
+static void test_skip_features(struct context *context)
+{
+	const struct test_step *step = context->data->step;
+
+	g_assert_cmpint(bt_gatt_client_get_features(context->client), ==, 0);
+
+	/* A write of the features would be received ahead of this request */
+	g_assert(bt_gatt_client_read_value(context->client, step->handle,
+					skip_features_read_cb, context, NULL));
+}
+
+static const struct test_step test_skip_features_1 = {
+	.handle = 0x0003,
+	.func = test_skip_features,
+	.features = BT_GATT_CHRC_CLI_FEAT_ROBUST_CACHING |
+					BT_GATT_CHRC_CLI_FEAT_NFY_MULTI,
+};
+
+static void test_client_skip_features(gconstpointer data)
+{
+	struct context *context = create_context(512, data);
+
+	g_assert(bt_gatt_client_skip_features(context->client));
+}
+
 static struct context *create_server_context(gconstpointer data)
 {
 	struct context *context = create_context(512, data);
@@ -2941,6 +2977,26 @@ int main(int argc, char *argv[])
 			raw_pdu(0x11, 0x06, 0x01, 0x00, 0x04, 0x00,
 				0x01, 0x18),
 			raw_pdu(0x08, 0x04, 0x00, 0xff, 0xff, 0x3a, 0x2b));
+
+	define_test_client("/robustness/client-features/skip",
+			test_client_skip_features, NULL, &test_skip_features_1,
+			CLIENT_INIT_PDUS,
+			raw_pdu(0x10, 0x01, 0x00, 0xff, 0xff, 0x00, 0x28),
+			raw_pdu(0x11, 0x06, 0x01, 0x00, 0x03, 0x00,
+				0x01, 0x18),
+			raw_pdu(0x10, 0x04, 0x00, 0xff, 0xff, 0x00, 0x28),
+			raw_pdu(0x01, 0x10, 0x04, 0x00, 0x0a),
+			raw_pdu(0x10, 0x01, 0x00, 0xff, 0xff, 0x01, 0x28),
+			raw_pdu(0x01, 0x10, 0x01, 0x00, 0x0a),
+			raw_pdu(0x08, 0x01, 0x00, 0x03, 0x00, 0x02, 0x28),
+			raw_pdu(0x01, 0x08, 0x01, 0x00, 0x0a),
+			raw_pdu(0x08, 0x01, 0x00, 0x03, 0x00, 0x03, 0x28),
+			raw_pdu(0x09, 0x07, 0x02, 0x00, 0x0a, 0x03, 0x00,
+				0x29, 0x2b),
+			raw_pdu(0x08, 0x03, 0x00, 0x03, 0x00, 0x03, 0x28),
+			raw_pdu(0x01, 0x08, 0x03, 0x00, 0x0a),
+			raw_pdu(0x0a, 0x03, 0x00),
+			raw_pdu(0x0b, 0x00));
 
 	service_db_1 = make_service_data_1_db();
 	service_db_2 = make_service_data_2_db();
