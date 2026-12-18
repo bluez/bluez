@@ -1866,6 +1866,14 @@ static uint8_t avrcp_handle_set_addressed_player(struct avrcp *session,
 		goto err;
 	}
 
+	/* The player that is addressed already: nothing changes, so the
+	 * player specific notifications the CT registered stay as they are
+	 * (completing them with Addressed Player Changed made a car register
+	 * only that event again, and never learn of a track).
+	 */
+	if (player == target_get_player(session))
+		return AVC_CTYPE_ACCEPTED;
+
 	/* Don't emit player changed immediately since PTS expect the
 	 * response of SetAddressedPlayer before the event.
 	 */
