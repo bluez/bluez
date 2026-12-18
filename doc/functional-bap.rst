@@ -829,6 +829,43 @@ Concurrent broadcast receivers
 	and can be reacquired after restart. Powering down the first set
 	removes its transports while the second set stays active.
 
+Switch from unicast to broadcast
+--------------------------------
+
+``test_bap_share_headband_earbuds`` uses one earbud pair and one
+headband. ``test_bap_share_two_earbud_pairs`` uses two distinct pairs.
+All hosts use the same controllers and retain their bonds throughout.
+
+:Setup: Use ``client/scripts/bap-share-source.bt`` on host0. For each
+	earbud pair use the left and right scripts and ranks from
+	`COORDINATED SET`_. Give both members of the second pair the SIRK
+	``F89C121D8F1B3A946F71E42AC5742086``. For the headband use
+	``bap-share-headband.bt``.
+
+:Steps:
+	1. Pair the first set as in `COORDINATED SET`_. Then start and
+	   pair the second set, or run ``advertise on`` on the headband
+	   and pair it with host0.
+	2. On host0 check each transport with ``transport.show``. Pass all
+	   paths together to ``transport.acquire``, then to
+	   ``transport.release`` once active.
+	3. On host0 run ``disconnect <address>`` for each peer. Leave the
+	   clients running. Use new `bluetoothctl` instances for broadcast.
+	4. On host0 run ``bap-share-broadcast.bt``. Pass both paths from
+	   ``SetConfiguration`` to ``transport.acquire``. Their numbers
+	   depend on the previous unicast sessions.
+	5. On the peers start the broadcast sinks and select their BIS as
+	   in `Concurrent broadcast receivers`_. On host0 check each peer
+	   with ``info <address>``.
+
+:Expected: Unicast uses a distinct CIS per device at 48_4_2. Each earbud
+	receives its own channel (120 octets) and the headband receives both
+	(240 octets). The interval is 10000 us, maximum latency 100 ms and
+	retransmission count 13. All streams become active and return to idle.
+	After disconnection the bonded peers discover the broadcast from the
+	same source and acquire the same channels on BIS 1 and 2. All peers
+	still report ``Bonded: yes``.
+
 TRUE WIRELESS BROADCAST
 =======================
 
