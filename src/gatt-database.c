@@ -2597,10 +2597,14 @@ static struct pending_op *send_write(struct bt_att *att,
 
 static void flush_pending_write(void *data, void *user_data)
 {
-	GDBusProxy *proxy = user_data;
+	struct external_chrc *chrc = user_data;
 	struct pending_op *op = data;
 
-	if (g_dbus_proxy_method_call(proxy, "WriteValue", write_setup_cb,
+	/* In pending_writes it would hold back the next AcquireWrite */
+	op->owner_queue = chrc->pending_calls;
+	queue_push_tail(chrc->pending_calls, op);
+
+	if (g_dbus_proxy_method_call(chrc->proxy, "WriteValue", write_setup_cb,
 					write_reply_cb,
 					op, pending_op_free) == TRUE)
 		return;
@@ -2608,11 +2612,10 @@ static void flush_pending_write(void *data, void *user_data)
 	pending_op_free(op);
 }
 
-static void flush_pending_writes(GDBusProxy *proxy,
-					struct queue *owner_queue)
+static void flush_pending_writes(struct external_chrc *chrc)
 {
-	queue_foreach(owner_queue, flush_pending_write, proxy);
-	queue_remove_all(owner_queue, NULL, NULL, NULL);
+	queue_foreach(chrc->pending_writes, flush_pending_write, chrc);
+	queue_remove_all(chrc->pending_writes, NULL, NULL, NULL);
 }
 
 static bool match_client_io(const void *data, const void *user_data)
@@ -2853,7 +2856,7 @@ static void acquire_write_reply(DBusMessage *message, void *user_data)
 	return;
 
 retry:
-	flush_pending_writes(chrc->proxy, chrc->pending_writes);
+	flush_pending_writes(chrc);
 }
 
 static void acquire_write_setup(DBusMessageIter *iter, void *user_data)
