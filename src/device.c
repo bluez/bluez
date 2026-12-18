@@ -245,6 +245,7 @@ struct btd_device {
 	GSList		*pending;		/* Pending services */
 	GSList		*watches;		/* List of disconnect_data */
 	bool		temporary;
+	bool		merged;			/* Merged into another object */
 	bool		connectable;
 	bool		cable_pairing;
 	unsigned int	disconn_timer;
@@ -5542,6 +5543,12 @@ void device_merge_duplicate(struct btd_device *dev, struct btd_device *dup)
 	dev->vendor = dup->vendor;
 	dev->product = dup->product;
 	dev->version = dup->version;
+
+	/* The storage and the keys are keyed on the identity address that
+	 * dup shares with dev, and belong to dev from now on, so removing
+	 * dup must leave them alone.
+	 */
+	dup->merged = true;
 }
 
 uint32_t btd_device_get_class(struct btd_device *device)
@@ -5731,7 +5738,7 @@ void device_remove(struct btd_device *device, gboolean remove_stored)
 			store_device_info_cb(device);
 	}
 
-	if (remove_stored)
+	if (remove_stored && !device->merged)
 		device_remove_stored(device);
 
 	btd_device_unref(device);
