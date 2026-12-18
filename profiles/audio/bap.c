@@ -1825,7 +1825,8 @@ static bool pa_sync_pending(const void *data, const void *match_data)
 {
 	const struct bap_data *bdata = data;
 
-	if (bdata == match_data)
+	/* Unicast sessions also use listen_io to accept CIS connections. */
+	if (bdata == match_data || !bdata->bcast_snks)
 		return false;
 
 	/* A session with a listener that has not synced yet is still
