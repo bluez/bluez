@@ -49,6 +49,7 @@ struct bt_gatt_client {
 	struct bt_att *att;
 	int ref_count;
 	uint8_t features;
+	bool skip_features;
 
 	struct bt_gatt_client *parent;
 	struct queue *clones;
@@ -2105,6 +2106,9 @@ static void write_client_features(struct bt_gatt_client *client)
 	uint16_t handle;
 	const uint8_t *feat = NULL;
 
+	if (client->skip_features)
+		return;
+
 	bt_uuid16_create(&uuid, GATT_CHARAC_CLI_FEAT);
 
 	gatt_db_find_by_type(client->db, 0x0001, 0xffff, &uuid,
@@ -2749,6 +2753,18 @@ bool bt_gatt_client_set_debug(struct bt_gatt_client *client,
 	client->debug_callback = callback;
 	client->debug_destroy = destroy;
 	client->debug_data = user_data;
+
+	return true;
+}
+
+bool bt_gatt_client_skip_features(struct bt_gatt_client *client)
+{
+	if (!client)
+		return false;
+
+	/* The server won't be told about any feature so don't use them */
+	client->skip_features = true;
+	client->features = 0;
 
 	return true;
 }
