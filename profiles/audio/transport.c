@@ -1585,6 +1585,9 @@ static void transport_desynchronize(void *data, void *user_data)
 	struct bap_transport *bap;
 
 	transport = find_transport_by_bap_stream(link);
+	if (!transport)
+		return;
+
 	bap = transport->data;
 	bap->desync = desync;
 	g_dbus_emit_property_changed(btd_get_dbus_connection(), transport->path,

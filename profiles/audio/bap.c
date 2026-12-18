@@ -3217,6 +3217,11 @@ static void setup_create_io(struct bap_data *data, struct bap_setup *setup,
 		setup_create_ucast_io(data, setup, stream, defer);
 		break;
 	case BT_BAP_STREAM_TYPE_BCAST:
+		if (!setup) {
+			error("setup_create_bcast_io failed");
+			return;
+		}
+
 		setup_create_bcast_io(data, setup, stream, defer);
 		break;
 	}
