@@ -37,7 +37,8 @@
 struct att_send_op;
 
 struct bt_att_chan {
-	struct bt_att *att;
+	int ref_count;
+	struct bt_att *att;		/* NULL once disconnected */
 	int fd;
 	struct io *io;
 	uint8_t type;
@@ -653,6 +654,28 @@ static void disconn_handler(void *data, void *user_data)
 		disconn->callback(err, disconn->user_data);
 }
 
+struct bt_att_chan *bt_att_chan_ref(struct bt_att_chan *chan)
+{
+	if (!chan)
+		return NULL;
+
+	__sync_fetch_and_add(&chan->ref_count, 1);
+
+	return chan;
+}
+
+void bt_att_chan_unref(struct bt_att_chan *chan)
+{
+	if (!chan)
+		return;
+
+	if (__sync_sub_and_fetch(&chan->ref_count, 1))
+		return;
+
+	free(chan->buf);
+	free(chan);
+}
+
 static void bt_att_chan_free(void *data)
 {
 	struct bt_att_chan *chan = data;
@@ -670,8 +693,8 @@ static void bt_att_chan_free(void *data)
 
 	io_destroy(chan->io);
 
-	free(chan->buf);
-	free(chan);
+	chan->att = NULL;
+	bt_att_chan_unref(chan);
 }
 
 static bool disconnect_cb(struct io *io, void *user_data)
@@ -1271,6 +1294,7 @@ static struct bt_att_chan *bt_att_chan_new(int fd, uint8_t type)
 		return NULL;
 
 	chan = new0(struct bt_att_chan, 1);
+	chan->ref_count = 1;
 	chan->fd = fd;
 
 	chan->io = io_new(fd);
@@ -1836,6 +1860,10 @@ static bool match_op_id(const void *a, const void *b)
 bool bt_att_chan_cancel(struct bt_att_chan *chan, unsigned int id)
 {
 	struct att_send_op *op;
+
+	/* A disconnected channel has no operations left: its queue is gone */
+	if (!chan || !chan->att)
+		return false;
 
 	if (chan->pending_req && chan->pending_req->id == id) {
 		/* Don't cancel the pending request; remove it's handlers */
