@@ -2152,6 +2152,16 @@ static const struct browsing_pdu_handler {
 		{ },
 };
 
+static size_t browsing_reject(uint8_t *operands, uint8_t status)
+{
+	struct avrcp_browsing_header *pdu = (void *) operands;
+
+	pdu->pdu_id = AVRCP_GENERAL_REJECT;
+	pdu->param_len = cpu_to_be16(sizeof(status));
+	memcpy(pdu->params, &status, (sizeof(status)));
+	return AVRCP_BROWSING_HEADER_LENGTH + sizeof(status);
+}
+
 size_t avrcp_browsing_general_reject(uint8_t *operands)
 {
 	struct avrcp_browsing_header *pdu = (void *) operands;
@@ -2172,6 +2182,16 @@ static size_t handle_browsing_pdu(struct avctp *conn,
 	struct avrcp *session = user_data;
 	const struct browsing_pdu_handler *handler;
 	struct avrcp_browsing_header *pdu = (void *) operands;
+
+	/* The header, and as many parameters as it says, must be there:
+	 * the handlers read what param_len promises.
+	 */
+	if (operand_count < (size_t) AVRCP_BROWSING_HEADER_LENGTH ||
+			operand_count < (size_t) AVRCP_BROWSING_HEADER_LENGTH +
+					be16_to_cpu(pdu->param_len)) {
+		DBG("AVRCP Browsing PDU too short: %zu octets", operand_count);
+		return browsing_reject(operands, AVRCP_STATUS_INVALID_PARAM);
+	}
 
 	DBG("AVRCP Browsing PDU 0x%02X, len 0x%04X", pdu->pdu_id,
 						be16_to_cpu(pdu->param_len));
