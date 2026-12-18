@@ -215,9 +215,9 @@ def _setup_progress(config):
 # qemu itself
 VM_MEM = (256 + 150) * 1024 * 1024
 
-# Maximum number of VM instances used by a test, i.e. by an xdist worker
-# as it runs one test at a time
-VM_MAX_HOSTS = 3
+# xdist chooses the worker count before collection. Allow for the largest
+# test: one broadcast source and two pairs of earbuds.
+VM_MAX_HOSTS = 5
 
 
 def _mem_available():
@@ -236,8 +236,7 @@ def _mem_available():
 def pytest_xdist_auto_num_workers(config):
     """
     Number of workers used with -n auto: limited by the memory available,
-    so running a VM instance per worker does not end up with the OOM
-    killer terminating some of them, instead of one worker per CPU.
+    allowing for all VM instances of one test per worker.
     """
     # Honour the override of pytest-xdist, as its own hook is not used
     env = os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS")

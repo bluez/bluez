@@ -544,13 +544,11 @@ With ``-n auto`` the number of workers is limited by the memory
 available, rather than using one worker per CPU, as each worker runs
 VM instances and running out of memory makes the OOM killer terminate
 some of them, failing tests at random. Each worker is estimated to need
-memory for 3 VM instances (the maximum used by a test) of 256M of guest
-memory plus the overhead of qemu, see `test/functional/conftest.py`.
-The estimate is printed when starting:
-
-.. code-block::
-
-	Using 9 workers: 22 CPUs, 12159 MiB available, 1218 MiB per worker (3 VMs of 406 MiB)
+memory for up to five VMs: one broadcast source and two earbud pairs.
+With 256 MiB of guest memory and 150 MiB of QEMU overhead per VM, the
+estimate is 2030 MiB per worker. For example, with 22 CPUs and 12159 MiB
+available, ``-n auto`` selects five workers. The estimate is printed at
+startup, see `test/functional/conftest.py`.
 
 To use a given number of workers instead:
 
