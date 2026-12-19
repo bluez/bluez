@@ -838,6 +838,12 @@ struct mgmt_cp_load_conn_subrate {
 	struct mgmt_conn_subrate params[];
 } __packed;
 
+#define MGMT_OP_UPDATE_LE_CONN_INTERVAL	0x005F
+struct mgmt_cp_update_le_conn_interval {
+	struct mgmt_addr_info addr;
+	uint16_t interval;
+} __packed;
+
 #define MGMT_EV_CMD_COMPLETE		0x0001
 struct mgmt_ev_cmd_complete {
 	uint16_t opcode;
@@ -1250,6 +1256,7 @@ static const char *mgmt_op[] = {
 	"Mesh Send Cancel",
 	"HCI Cmd Sync",
 	"Load Connection Subrate",
+	[MGMT_OP_UPDATE_LE_CONN_INTERVAL] = "Update LE Connection Interval",
 };
 
 static const char *mgmt_ev[] = {
@@ -1339,7 +1346,7 @@ static const char *mgmt_status[] = {
 
 static inline const char *mgmt_opstr(uint16_t op)
 {
-	if (op >= NELEM(mgmt_op))
+	if (op >= NELEM(mgmt_op) || !mgmt_op[op])
 		return "<unknown opcode>";
 	return mgmt_op[op];
 }

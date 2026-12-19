@@ -8583,6 +8583,13 @@ void btd_device_foreach_ad(struct btd_device *dev, bt_ad_func_t func,
 	bt_ad_foreach_data(dev->ad, func, data);
 }
 
+bool btd_device_request_le_interval(struct btd_device *device,
+					uint16_t interval)
+{
+	return btd_adapter_request_le_interval(device->adapter, &device->bdaddr,
+						device->bdaddr_type, interval);
+}
+
 void btd_device_set_conn_param(struct btd_device *device, uint16_t min_interval,
 					uint16_t max_interval, uint16_t latency,
 					uint16_t timeout)

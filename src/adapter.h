@@ -294,6 +294,7 @@ enum kernel_features {
 	KERNEL_HAS_RESUME_EVT		= 1 << 4,
 	KERNEL_HAS_EXT_ADV_ADD_CMDS	= 1 << 5,
 	KERNEL_HAS_CONTROLLER_CAP_CMD	= 1 << 6,
+	KERNEL_UPDATE_LE_CONN_INTERVAL	= 1 << 7,
 };
 
 bool btd_has_kernel_features(uint32_t feature);
@@ -306,6 +307,9 @@ bool btd_adapter_is_profile_allowed(struct btd_adapter *adapter,
 					const struct btd_profile *profile);
 void btd_adapter_reapply_allowed_uuids(struct btd_adapter *adapter);
 
+bool btd_adapter_request_le_interval(struct btd_adapter *adapter,
+				const bdaddr_t *peer, uint8_t type,
+				uint16_t interval);
 void btd_adapter_load_conn_param(struct btd_adapter *adapter,
 				const bdaddr_t *peer, uint8_t bdaddr_type,
 				uint16_t min_interval, uint16_t max_interval,
