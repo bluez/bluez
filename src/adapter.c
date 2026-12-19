@@ -4851,6 +4851,34 @@ static void load_conn_params(struct btd_adapter *adapter, GSList *params)
 		btd_error(adapter->dev_id, "Load connection parameters failed");
 }
 
+static void update_le_interval_complete(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	if (status != MGMT_STATUS_SUCCESS)
+		DBG("Update LE connection interval: %s", mgmt_errstr(status));
+}
+
+bool btd_adapter_request_le_interval(struct btd_adapter *adapter,
+				const bdaddr_t *peer, uint8_t type,
+				uint16_t interval)
+{
+	struct mgmt_cp_update_le_conn_interval cp;
+
+	if (!btd_has_kernel_features(KERNEL_UPDATE_LE_CONN_INTERVAL))
+		return false;
+
+	bacpy(&cp.addr.bdaddr, peer);
+	cp.addr.type = type;
+	cp.interval = htobs(interval);
+
+	if (!mgmt_send(adapter->mgmt, MGMT_OP_UPDATE_LE_CONN_INTERVAL,
+			adapter->dev_id, sizeof(cp), &cp,
+			update_le_interval_complete, NULL, NULL))
+		DBG("Could not queue LE connection interval request");
+
+	return true;
+}
+
 void btd_adapter_load_conn_param(struct btd_adapter *adapter,
 				const bdaddr_t *peer, uint8_t bdaddr_type,
 				uint16_t min_interval, uint16_t max_interval,
@@ -11475,6 +11503,9 @@ static void read_commands_complete(uint8_t status, uint16_t length,
 		case MGMT_OP_READ_CONTROLLER_CAP:
 			DBG("kernel supports controller cap command");
 			kernel_features |= KERNEL_HAS_CONTROLLER_CAP_CMD;
+			break;
+		case MGMT_OP_UPDATE_LE_CONN_INTERVAL:
+			kernel_features |= KERNEL_UPDATE_LE_CONN_INTERVAL;
 			break;
 		default:
 			break;

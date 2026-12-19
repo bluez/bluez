@@ -4278,6 +4278,34 @@ Possible errors:
 :Invalid Index:
 :Not Supported:
 
+Update LE Connection Interval
+`````````````````````````````
+
+:Command Code:		0x005f (provisional)
+:Controller Index:	<controller id>
+:Command Parameters:	Address (6 Octets)
+:...:			Address_Type (1 Octet)
+:...:			Interval (2 Octets)
+:Return Parameters:	Address (6 Octets)
+:...:			Address_Type (1 Octet)
+
+Request an interval in units of 1.25 ms (range 6 to 3200) for an existing
+LE connection in the central role. Address_Type is 0x01 (LE Public) or
+0x02 (LE Random). The controller uses the link's current peripheral latency
+and supervision timeout. An interval that is already active needs no update.
+This command does not store parameters for a future connection.
+
+Successful Command Complete reports that the request was queued. The link
+can disappear or reject the update after that. Observe the LE Connection
+Update Complete event in an HCI trace to confirm the active interval.
+
+:Invalid Parameters:
+:Invalid Index:
+:Not Connected:
+:Not Supported:
+:No Resources:
+:Failed:
+
 Events
 ------
 
