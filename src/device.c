@@ -6508,6 +6508,46 @@ static void gatt_debug(const char *str, void *user_data)
 	DBG_IDX(0xffff, "%s", str);
 }
 
+/* Devices that stop responding, until the link is lost, when Client Supported
+ * Features is written over BR/EDR.
+ */
+static const struct {
+	uint16_t source;
+	uint16_t vendor;
+	uint16_t product;
+	const char *name;
+} no_client_features[] = {
+	/* Sony ULT FIELD 1, PnP ID from SDP */
+	{ 0x0001, 0x054c, 0x0f20 },
+	/* Sony ULT FIELD 1, PnP ID from Device Information Service which is not
+	 * specific to it so match the name as well.
+	 */
+	{ 0x0002, 0x1915, 0xeeee, "ULT FIELD 1" },
+	/* Marshall Motif II A.N.C. */
+	{ 0x0001, 0x0094, 0x0004 },
+};
+
+static bool device_skip_client_features(struct btd_device *device)
+{
+	size_t i;
+
+	if (bt_att_get_link_type(device->att) != BT_ATT_BREDR)
+		return false;
+
+	for (i = 0; i < G_N_ELEMENTS(no_client_features); i++) {
+		if (device->vendor_src != no_client_features[i].source ||
+			device->vendor != no_client_features[i].vendor ||
+			device->product != no_client_features[i].product)
+			continue;
+
+		if (!no_client_features[i].name ||
+			strstr(device->name, no_client_features[i].name))
+			return true;
+	}
+
+	return false;
+}
+
 static void gatt_client_init(struct btd_device *device)
 {
 	uint8_t features;
@@ -6542,6 +6582,11 @@ static void gatt_client_init(struct btd_device *device)
 	}
 
 	bt_gatt_client_set_debug(device->client, gatt_debug, NULL, NULL);
+
+	if (device_skip_client_features(device)) {
+		DBG("Skipping Client Supported Features");
+		bt_gatt_client_skip_features(device->client);
+	}
 
 	/*
 	 * If we have cache, notify existing service about the new connection
