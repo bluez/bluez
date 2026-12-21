@@ -105,6 +105,8 @@ struct test_config {
 	 */
 	bool long_report_map;
 	size_t report_map_len;
+	/* Length of the Report value sent by Set Report or Output, if not 1 */
+	size_t report_len;
 	/* uHID event expected after the action */
 	uint32_t uhid_type;
 	const uint8_t *uhid_data;
@@ -174,6 +176,7 @@ static void test_complete_cb(const void *user_data)
 
 static void uhid_send(struct test_data *data, uint32_t type, uint8_t rtype)
 {
+	size_t report_len = data->cfg->report_len ? : 1;
 	struct uhid_event ev;
 	ssize_t len;
 
@@ -195,15 +198,15 @@ static void uhid_send(struct test_data *data, uint32_t type, uint8_t rtype)
 		ev.u.set_report.id = 2;
 		ev.u.set_report.rnum = 1;
 		ev.u.set_report.rtype = rtype;
-		ev.u.set_report.size = 2;
+		ev.u.set_report.size = 1 + report_len;
 		ev.u.set_report.data[0] = 0x01;
-		ev.u.set_report.data[1] = 0x42;
+		memset(&ev.u.set_report.data[1], 0x42, report_len);
 		break;
 	case UHID_OUTPUT:
 		ev.u.output.rtype = rtype;
-		ev.u.output.size = 2;
+		ev.u.output.size = 1 + report_len;
 		ev.u.output.data[0] = 0x01;
-		ev.u.output.data[1] = 0x07;
+		memset(&ev.u.output.data[1], 0x07, report_len);
 		break;
 	}
 
@@ -546,6 +549,34 @@ static const uint8_t long_map_blob_rsp[HOG_GATT_CLIENT_MTU] = {
 	0x0d, [1 ... HOG_GATT_CLIENT_MTU - 1] = 0x01
 };
 static const uint8_t long_map_last_blob_rsp[34] = { 0x0d, [1 ... 33] = 0x01 };
+
+/*
+ * A Report value one octet longer than a Write Request can carry is
+ * written with Prepare Write in chunks of HOG_GATT_CLIENT_MTU - 5 octets,
+ * then Execute Write.
+ */
+#define LONG_REPORT_LEN		(HOG_GATT_CLIENT_MTU - 2)
+
+static const uint8_t long_feature_prep_req[HOG_GATT_CLIENT_MTU] = {
+	0x16, 0x13, 0x00, 0x00, 0x00, [5 ... HOG_GATT_CLIENT_MTU - 1] = 0x42
+};
+static const uint8_t long_feature_prep_rsp[HOG_GATT_CLIENT_MTU] = {
+	0x17, 0x13, 0x00, 0x00, 0x00, [5 ... HOG_GATT_CLIENT_MTU - 1] = 0x42
+};
+static const uint8_t long_output_prep_req[HOG_GATT_CLIENT_MTU] = {
+	0x16, 0x10, 0x00, 0x00, 0x00, [5 ... HOG_GATT_CLIENT_MTU - 1] = 0x07
+};
+static const uint8_t long_output_prep_rsp[HOG_GATT_CLIENT_MTU] = {
+	0x17, 0x10, 0x00, 0x00, 0x00, [5 ... HOG_GATT_CLIENT_MTU - 1] = 0x07
+};
+
+#define WRITE_LONG(hnd, req, rsp, value) \
+	IOV_ARRAY(req), \
+	IOV_ARRAY(rsp), \
+	IOV_DATA(0x16, hnd, 0x00, 0x3b, 0x00, value, value, value), \
+	IOV_DATA(0x17, hnd, 0x00, 0x3b, 0x00, value, value, value), \
+	IOV_DATA(0x18, 0x01), \
+	IOV_DATA(0x19)
 
 #define READ_LONG_MAP_BLOB(offset...) \
 	IOV_DATA(0x0c, 0x05, 0x00, offset), \
@@ -959,6 +990,19 @@ static const struct test_config cfg_output = {
 	.creates = 1,
 };
 
+static const struct test_config cfg_set_long_feature = {
+	.action = ACT_SET_FEATURE,
+	.creates = 1,
+	.report_len = LONG_REPORT_LEN,
+	.uhid_type = UHID_SET_REPORT_REPLY,
+};
+
+static const struct test_config cfg_long_output = {
+	.action = ACT_OUTPUT,
+	.creates = 1,
+	.report_len = LONG_REPORT_LEN,
+};
+
 static const struct test_config cfg_suspend = {
 	.action = ACT_SUSPEND,
 	.creates = 1,
@@ -1093,6 +1137,16 @@ int main(int argc, char *argv[])
 			"Feature Report]",
 			setup_basic, &cfg_set_feature,
 			ATTACH, WRITE(0x13, 0x42));
+	define_test("HOGP/RH/HGWF/BV-04-C [Write Report Characteristics - "
+			"Feature Report] - Long",
+			setup_basic, &cfg_set_long_feature,
+			ATTACH, WRITE_LONG(0x13, long_feature_prep_req,
+					long_feature_prep_rsp, 0x42));
+	define_test("HOGP/RH/HGWF/BV-02-C [Write Report Characteristics - "
+			"Output Report] - Long",
+			setup_basic, &cfg_long_output,
+			ATTACH, WRITE_LONG(0x10, long_output_prep_req,
+					long_output_prep_rsp, 0x07));
 	define_test("HOGP/RH/HGWF/BV-05-C [Write HID Control Point "
 			"Characteristics - Suspend]",
 			setup_basic, &cfg_suspend,
