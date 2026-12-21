@@ -80,6 +80,11 @@ struct test_data {
 	unsigned int settle_id;
 	int sk;
 	struct simult_discovery simult;
+	bool suspended;
+	uint16_t suspended_cmd;
+	bool advertising;
+	bool discoverable;
+	uint8_t own_addr_type;
 };
 
 static void print_debug(const char *str, void *user_data)
@@ -371,6 +376,7 @@ struct generic_data {
 	const uint16_t *setup_settings;
 	bool setup_nobredr;
 	bool setup_limited_discov;
+	bool setup_limited_privacy;
 	const void *setup_exp_feat_param;
 	uint16_t setup_expect_hci_command;
 	const void *setup_expect_hci_param;
@@ -7889,6 +7895,9 @@ proceed:
 		}
 
 		if (*cmd == MGMT_OP_SET_PRIVACY) {
+			if (test->setup_limited_privacy)
+				privacy_param[0] = 0x02;
+
 			param_size = sizeof(privacy_param);
 			param = privacy_param;
 		}
@@ -14314,6 +14323,139 @@ static void test_suspend_resume_success_10(const void *test_data)
 	tester_wait(2, trigger_force_resume, NULL);
 }
 
+static uint16_t settings_limited_privacy[] = {
+	MGMT_OP_SET_LE, MGMT_OP_SET_PRIVACY, MGMT_OP_SET_BONDABLE,
+	MGMT_OP_SET_CONNECTABLE, MGMT_OP_SET_POWERED, 0
+};
+
+static const struct generic_data suspend_discov_timeout = {
+	.setup_settings = settings_limited_privacy,
+	.setup_limited_privacy = true,
+};
+
+static void discov_flags(size_t i, uint8_t len, uint8_t type, uint8_t *value,
+							void *user_data)
+{
+	struct test_data *data = user_data;
+
+	/* LE Limited or General Discoverable Mode */
+	if (type == 0x01 && len == 1)
+		data->discoverable = value[0] & 0x03;
+}
+
+static void discov_timeout_cmd(uint16_t opcode, const void *param,
+					uint8_t length, void *user_data)
+{
+	struct test_data *data = user_data;
+	const struct bt_hci_cmd_le_set_ext_adv_params *params = param;
+	const struct bt_hci_cmd_le_set_ext_adv_enable *enable = param;
+	const struct bt_hci_cmd_le_set_ext_adv_data *adv = param;
+
+	switch (opcode) {
+	case BT_HCI_CMD_WRITE_CURRENT_IAC_LAP:
+	case BT_HCI_CMD_WRITE_SCAN_ENABLE:
+	case BT_HCI_CMD_WRITE_CLASS_OF_DEV:
+	case BT_HCI_CMD_LE_SET_ADV_SET_RAND_ADDR:
+	case BT_HCI_CMD_LE_SET_EXT_SCAN_RSP_DATA:
+		break;
+	case BT_HCI_CMD_LE_SET_EXT_ADV_PARAMS:
+		data->own_addr_type = params->own_addr_type;
+		break;
+	case BT_HCI_CMD_LE_SET_EXT_ADV_DATA:
+		/* Non-discoverable advertising may omit Flags altogether. */
+		data->discoverable = false;
+		util_ltv_foreach(adv->data, adv->data_len, NULL, discov_flags,
+									data);
+		break;
+	case BT_HCI_CMD_LE_SET_EXT_ADV_ENABLE:
+		data->advertising = enable->enable;
+		break;
+	default:
+		return;
+	}
+
+	if (data->suspended)
+		data->suspended_cmd = opcode;
+}
+
+static void discov_timeout_resume(void *user_data)
+{
+	struct test_data *data = tester_get_data();
+
+	data->suspended = false;
+	trigger_force_resume(NULL);
+}
+
+static void discov_timeout_suspended(uint16_t index, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+
+	data->suspended = true;
+
+	/* Let the two second discoverable timeout expire. */
+	tester_wait(3, discov_timeout_resume, NULL);
+}
+
+static void discov_timeout_resumed(uint16_t index, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+	uint8_t scan = hciemu_get_central_scan_enable(data->hciemu);
+
+	if (data->suspended_cmd) {
+		tester_warn("HCI command 0x%04x while suspended",
+						data->suspended_cmd);
+		tester_test_failed();
+		return;
+	}
+
+	/* Resume with an RPA, no discoverable flags and no Inquiry Scan. */
+	if (!data->advertising || data->discoverable ||
+			data->own_addr_type != 0x03 || (scan & SCAN_INQUIRY)) {
+		tester_warn("Expected private, non-discoverable advertising");
+		tester_test_failed();
+		return;
+	}
+
+	tester_test_passed();
+}
+
+static void discov_timeout_adv(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	struct test_data *data = user_data;
+
+	if (status || !data->advertising || data->own_addr_type != 0x00 ||
+						!data->discoverable) {
+		tester_warn("Expected discoverable advertising with public ID");
+		tester_test_failed();
+		return;
+	}
+
+	trigger_force_suspend(NULL);
+}
+
+static void test_suspend_discov_timeout(const void *test_data)
+{
+	struct test_data *data = tester_get_data();
+	const uint8_t discov[] = { 0x01, 0x02, 0x00 };
+	const uint8_t adv = 0x01;
+
+	data->own_addr_type = 0xff;
+	hciemu_add_central_post_command_hook(data->hciemu, discov_timeout_cmd,
+									data);
+	mgmt_register(data->mgmt, MGMT_EV_CONTROLLER_SUSPEND, data->mgmt_index,
+					discov_timeout_suspended, data, NULL);
+	mgmt_register(data->mgmt, MGMT_EV_CONTROLLER_RESUME, data->mgmt_index,
+					discov_timeout_resumed, data, NULL);
+	mgmt_send(data->mgmt, MGMT_OP_SET_DISCOVERABLE, data->mgmt_index,
+				sizeof(discov), discov, NULL, NULL, NULL);
+	mgmt_send(data->mgmt, MGMT_OP_SET_ADVERTISING, data->mgmt_index,
+					sizeof(adv), &adv, discov_timeout_adv,
+								data, NULL);
+}
+
 #define MAX_COREDUMP_BUF_LEN	512
 
 static const struct devcoredump_test_data data_complete_dump = {
@@ -16514,6 +16656,10 @@ int main(int argc, char *argv[])
 				&suspend_resume_success_10,
 				setup_suspend_resume_success_10,
 				test_suspend_resume_success_10, 6);
+
+	test_bredrle50_full("Resume - Discoverable timeout during suspend",
+				&suspend_discov_timeout, NULL,
+				test_suspend_discov_timeout, 7);
 
 	/* MGMT_OP_READ_EXP_FEATURE
 	 * Read Experimental features - success
