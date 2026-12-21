@@ -73,6 +73,7 @@ struct avrcp_player_cb {
 	uint64_t (*get_uid)(void *user_data);
 	const char *(*get_metadata)(const char *key, void *user_data);
 	GList *(*list_metadata)(void *user_data);
+	const char *(*get_cover_art)(void *user_data);
 	const char *(*get_status)(void *user_data);
 	uint32_t (*get_position)(void *user_data);
 	uint32_t (*get_duration)(void *user_data);

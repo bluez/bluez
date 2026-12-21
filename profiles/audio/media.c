@@ -154,6 +154,7 @@ struct local_player {
 	char			*path;		/* Player object path */
 	GHashTable		*settings;	/* Player settings */
 	GHashTable		*track;		/* Player current track */
+	char			*cover_art;	/* Current track cover art */
 	guint			watch;
 	guint			properties_watch;
 	guint			seek_watch;
@@ -2190,6 +2191,7 @@ static void local_player_destroy(struct local_player *mp)
 		g_hash_table_unref(mp->settings);
 
 	g_timer_destroy(mp->timer);
+	g_free(mp->cover_art);
 	g_free(mp->sender);
 	g_free(mp->path);
 	g_free(mp->status);
@@ -2340,6 +2342,11 @@ const char *local_player_get_metadata(struct local_player *mp, const char *key)
 		return NULL;
 
 	return g_hash_table_lookup(mp->track, key);
+}
+
+const char *local_player_get_cover_art(struct local_player *mp)
+{
+	return mp->cover_art;
 }
 
 const char *local_player_get_status(struct local_player *mp)
@@ -2611,6 +2618,50 @@ static gboolean parse_int32_metadata(struct local_player *mp, const char *key,
 	return TRUE;
 }
 
+static void parse_art_url(struct local_player *mp, DBusMessageIter *iter)
+{
+	const char *url;
+	char *hostname = NULL;
+	char *path;
+
+	/* Cover art is optional: never fail the metadata because of it */
+	if (dbus_message_iter_get_arg_type(iter) != DBUS_TYPE_STRING) {
+		DBG("mpris:artUrl is not a string, ignoring");
+		return;
+	}
+
+	dbus_message_iter_get_basic(iter, &url);
+
+	path = g_filename_from_uri(url, &hostname, NULL);
+	if (!path) {
+		DBG("mpris:artUrl %s is not a file URI, ignoring", url);
+		return;
+	}
+
+	if (hostname && strcmp(hostname, "localhost")) {
+		DBG("mpris:artUrl %s is not local, ignoring", url);
+		goto fail;
+	}
+
+	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR) ||
+						access(path, R_OK) < 0) {
+		DBG("mpris:artUrl %s is not a readable file, ignoring", url);
+		goto fail;
+	}
+
+	DBG("CoverArt=%s", path);
+
+	g_free(hostname);
+	g_free(mp->cover_art);
+	mp->cover_art = path;
+
+	return;
+
+fail:
+	g_free(hostname);
+	g_free(path);
+}
+
 static gboolean parse_player_metadata(struct local_player *mp,
 							DBusMessageIter *iter)
 {
@@ -2630,6 +2681,9 @@ static gboolean parse_player_metadata(struct local_player *mp,
 
 	mp->track = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
 								g_free);
+
+	g_free(mp->cover_art);
+	mp->cover_art = NULL;
 
 	while ((ctype = dbus_message_iter_get_arg_type(&dict)) !=
 							DBUS_TYPE_INVALID) {
@@ -2670,6 +2724,8 @@ static gboolean parse_player_metadata(struct local_player *mp,
 		} else if (strcasecmp(key, "xesam:trackNumber") == 0) {
 			if (!parse_int32_metadata(mp, "TrackNumber", &var))
 				return FALSE;
+		} else if (strcasecmp(key, "mpris:artUrl") == 0) {
+			parse_art_url(mp, &var);
 		} else
 			DBG("%s not supported, ignoring", key);
 

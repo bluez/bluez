@@ -91,6 +91,14 @@ MPRIS 2.2 spec:
 
 http://specifications.freedesktop.org/mpris-spec/latest/
 
+If the **Metadata** of the player has an **mpris:artUrl** naming a local JPEG
+file (file:// URI), the file is served to AVRCP controllers as the cover art
+of the current track (AVRCP 1.6 Cover Art). Other cover art is ignored.
+A controller asking for the thumbnail gets it if the file is a 200*200 JPEG;
+a larger one is served as the image only.
+The file has to be readable by bluetoothd: with the hardening of its systemd
+service (ProtectHome) that rules out files under /home and /run/user.
+
 Note: If the sender disconnects its objects are automatically unregistered.
 
 Possible Errors:
