@@ -109,6 +109,22 @@ const char *class_to_icon(uint32_t class)
 		if (class & 0x20)
 			return "camera-photo";
 		break;
+	case 0x07:
+		switch ((class & 0xfc) >> 2) {
+		case 0x01:
+			return "wrist-watch";
+		case 0x02:
+			return "pager";
+		case 0x03:
+			return "jacket";
+		case 0x04:
+			return "helmet";
+		case 0x05:
+			return "glasses";
+		case 0x06:
+			return "pin";
+		}
+		break;
 	}
 
 	return NULL;
