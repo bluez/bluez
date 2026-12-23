@@ -157,6 +157,7 @@ struct btd_opts {
 	bool		experimental;
 	bool		testing;
 	bool		filter_discoverable;
+	bool		role_switch;
 	struct queue	*kernel;
 
 	uint16_t	did_source;
