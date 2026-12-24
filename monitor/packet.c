@@ -4808,7 +4808,7 @@ void packet_monitor(struct timeval *tv, struct ucred *cred,
 	const struct btsnoop_opcode_user_logging *ul;
 	char str[18], extra_str[24];
 	uint16_t manufacturer;
-	const char *ident;
+	char *ident;
 
 	if (index != HCI_DEV_NONE) {
 		index_current = index;
@@ -4916,12 +4916,22 @@ void packet_monitor(struct timeval *tv, struct ucred *cred,
 		packet_system_note(tv, cred, index, data, size);
 		break;
 	case BTSNOOP_OPCODE_USER_LOGGING:
+		if (size < sizeof(*ul))
+			break;
+
 		ul = data;
-		ident = ul->ident_len ? data + sizeof(*ul) : NULL;
+		if (ul->ident_len > size - sizeof(*ul))
+			break;
+
+		if (ul->ident_len)
+			ident = strndup(data + sizeof(*ul), ul->ident_len);
+		else
+			ident = NULL;
 
 		packet_user_logging(tv, cred, index, ul->priority, ident,
 					data + sizeof(*ul) + ul->ident_len,
 					size - (sizeof(*ul) + ul->ident_len));
+		free(ident);
 		break;
 	case BTSNOOP_OPCODE_CTRL_OPEN:
 		control_disable_decoding();
@@ -15622,6 +15632,7 @@ void packet_user_logging(struct timeval *tv, struct ucred *cred,
 {
 	const char *label;
 	const char *color;
+	char *str;
 
 	if (priority > priority_level)
 		return;
@@ -15660,7 +15671,12 @@ void packet_user_logging(struct timeval *tv, struct ucred *cred,
 		return;
 	}
 
-	print_packet(tv, cred, '=', index, NULL, color, label, data, NULL);
+	str = strndup(data, size);
+	if (str) {
+		print_packet(tv, cred, '=', index, NULL, color, label, str,
+			     NULL);
+		free(str);
+	}
 }
 
 void packet_hci_command(struct timeval *tv, struct ucred *cred, uint16_t index,
