@@ -82,6 +82,8 @@ static bool auto_enable = false;
 
 struct policy_data {
 	struct btd_device *dev;
+	bool a2dp_lost;
+	unsigned int avrcp_release;
 
 	unsigned int source_timer;
 	uint8_t source_retries;
@@ -177,6 +179,9 @@ static void policy_remove(void *user_data)
 {
 	struct policy_data *data = user_data;
 
+	if (data->avrcp_release)
+		g_source_remove(data->avrcp_release);
+
 	if (data->source_timer > 0)
 		timeout_remove(data->source_timer);
 
@@ -229,6 +234,82 @@ static bool policy_has_audio_profile(struct btd_device *dev)
 		return true;
 
 	return false;
+}
+
+static btd_service_state_t policy_state(struct btd_service *service)
+{
+	return service ? btd_service_get_state(service) :
+						BTD_SERVICE_STATE_UNAVAILABLE;
+}
+
+static bool policy_a2dp_busy(struct btd_device *dev, const char *uuid)
+{
+	btd_service_state_t state;
+
+	state = policy_state(btd_device_get_service(dev, uuid));
+	return state != BTD_SERVICE_STATE_DISCONNECTED &&
+					state != BTD_SERVICE_STATE_UNAVAILABLE;
+}
+
+static struct btd_service *prepare_avrcp_release(struct policy_data *data)
+{
+	struct btd_device *dev = data->dev;
+	struct btd_service *ct, *tg;
+
+	if (!data->a2dp_lost || data->sink_timer || data->source_timer ||
+			policy_a2dp_busy(dev, A2DP_SINK_UUID) ||
+			policy_a2dp_busy(dev, A2DP_SOURCE_UUID))
+		return NULL;
+
+	timeout_remove(data->ct_timer);
+	data->ct_timer = 0;
+	timeout_remove(data->tg_timer);
+	data->tg_timer = 0;
+
+	ct = btd_device_get_service(dev, AVRCP_REMOTE_UUID);
+	tg = btd_device_get_service(dev, AVRCP_TARGET_UUID);
+
+	/* Both AVRCP roles share AVCTP. Wait for either pending request. */
+	if (policy_state(ct) == BTD_SERVICE_STATE_CONNECTING ||
+			policy_state(tg) == BTD_SERVICE_STATE_CONNECTING)
+		return NULL;
+
+	if (policy_state(tg) == BTD_SERVICE_STATE_CONNECTED)
+		return tg;
+
+	if (policy_state(ct) == BTD_SERVICE_STATE_CONNECTED)
+		return ct;
+
+	/* A later standalone AVRCP connection is a separate session. */
+	data->a2dp_lost = false;
+	return NULL;
+}
+
+static gboolean policy_release_avrcp(gpointer user_data)
+{
+	struct policy_data *data = find_data(user_data);
+	struct btd_service *service;
+
+	data->avrcp_release = 0;
+	service = prepare_avrcp_release(data);
+
+	if (service) {
+		data->a2dp_lost = false;
+		policy_disconnect(data, service);
+	}
+
+	return G_SOURCE_REMOVE;
+}
+
+static void policy_check_avrcp(struct policy_data *data)
+{
+	if (!data || !prepare_avrcp_release(data) || data->avrcp_release)
+		return;
+
+	/* AVRCP still uses the session after reporting CONNECTED. */
+	data->avrcp_release = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+				policy_release_avrcp, btd_device_ref(data->dev),
+				(GDestroyNotify) btd_device_unref);
 }
 
 static void policy_clear_grace_timer(struct policy_data *data)
@@ -330,6 +411,8 @@ static bool policy_connect_sink(gpointer user_data)
 	if (service != NULL)
 		policy_connect(data, service);
 
+	policy_check_avrcp(data);
+
 	return FALSE;
 }
 
@@ -343,6 +426,17 @@ static void policy_set_sink_timer(struct policy_data *data)
 							data, NULL);
 }
 
+static struct policy_data *policy_a2dp_data(struct btd_device *dev,
+					struct btd_service *control,
+					btd_service_state_t state)
+{
+	/* A retry may outlive the corresponding AVRCP role. */
+	if (state == BTD_SERVICE_STATE_UNAVAILABLE)
+		return find_data(dev);
+
+	return control ? policy_get_data(dev) : NULL;
+}
+
 static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 						btd_service_state_t new_state)
 {
@@ -351,10 +445,9 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 	struct btd_service *controller, *hs;
 
 	controller = btd_device_get_service(dev, AVRCP_REMOTE_UUID);
-	if (controller == NULL)
+	data = policy_a2dp_data(dev, controller, new_state);
+	if (!data)
 		return;
-
-	data = policy_get_data(dev);
 
 	switch (new_state) {
 	case BTD_SERVICE_STATE_UNAVAILABLE:
@@ -378,13 +471,6 @@ static void sink_cb(struct btd_service *service, btd_service_state_t old_state,
 				data->sink_timer = 0;
 			}
 		}
-
-		if (data->ct_timer > 0) {
-			timeout_remove(data->ct_timer);
-			data->ct_timer = 0;
-		} else if (btd_service_get_state(controller) !=
-						BTD_SERVICE_STATE_DISCONNECTED)
-			policy_disconnect(data, controller);
 		break;
 	case BTD_SERVICE_STATE_CONNECTING:
 		break;
@@ -513,6 +599,8 @@ static bool policy_connect_source(gpointer user_data)
 	if (service != NULL)
 		policy_connect(data, service);
 
+	policy_check_avrcp(data);
+
 	return FALSE;
 }
 
@@ -535,10 +623,9 @@ static void source_cb(struct btd_service *service,
 	struct btd_service *target;
 
 	target = btd_device_get_service(dev, AVRCP_TARGET_UUID);
-	if (target == NULL)
+	data = policy_a2dp_data(dev, target, new_state);
+	if (!data)
 		return;
-
-	data = policy_get_data(dev);
 
 	switch (new_state) {
 	case BTD_SERVICE_STATE_UNAVAILABLE:
@@ -562,13 +649,6 @@ static void source_cb(struct btd_service *service,
 				data->source_timer = 0;
 			}
 		}
-
-		if (data->tg_timer > 0) {
-			timeout_remove(data->tg_timer);
-			data->tg_timer = 0;
-		} else if (btd_service_get_state(target) !=
-						BTD_SERVICE_STATE_DISCONNECTED)
-			policy_disconnect(data, target);
 		break;
 	case BTD_SERVICE_STATE_CONNECTING:
 		break;
@@ -640,6 +720,8 @@ static void controller_cb(struct btd_service *service,
 	case BTD_SERVICE_STATE_DISCONNECTING:
 		break;
 	}
+
+	policy_check_avrcp(data);
 }
 
 static void target_cb(struct btd_service *service,
@@ -689,6 +771,8 @@ static void target_cb(struct btd_service *service,
 	case BTD_SERVICE_STATE_DISCONNECTING:
 		break;
 	}
+
+	policy_check_avrcp(data);
 }
 
 static void reconnect_reset(struct reconnect_data *reconnect)
@@ -784,11 +868,14 @@ static void service_cb(struct btd_service *service,
 						void *user_data)
 {
 	struct btd_profile *profile = btd_service_get_profile(service);
+	struct btd_device *dev = btd_service_get_device(service);
 	struct reconnect_data *reconnect;
+	bool sink = g_str_equal(profile->remote_uuid, A2DP_SINK_UUID);
+	bool source = g_str_equal(profile->remote_uuid, A2DP_SOURCE_UUID);
 
-	if (g_str_equal(profile->remote_uuid, A2DP_SINK_UUID))
+	if (sink)
 		sink_cb(service, old_state, new_state);
-	else if (g_str_equal(profile->remote_uuid, A2DP_SOURCE_UUID))
+	else if (source)
 		source_cb(service, old_state, new_state);
 	else if (g_str_equal(profile->remote_uuid, AVRCP_REMOTE_UUID))
 		controller_cb(service, old_state, new_state);
@@ -798,13 +885,23 @@ static void service_cb(struct btd_service *service,
 			g_str_equal(profile->remote_uuid, HSP_HS_UUID))
 		hs_cb(service, old_state, new_state);
 
+	if (sink || source) {
+		if (new_state == BTD_SERVICE_STATE_CONNECTED)
+			policy_get_data(dev)->a2dp_lost = false;
+		else if (old_state == BTD_SERVICE_STATE_CONNECTED)
+			policy_get_data(dev)->a2dp_lost = true;
+
+		if (new_state == BTD_SERVICE_STATE_DISCONNECTED ||
+				new_state == BTD_SERVICE_STATE_UNAVAILABLE)
+			policy_check_avrcp(find_data(dev));
+	}
+
 	/* Cancel grace timer if an audio profile connected naturally.
 	 * Only A2DP connectivity cancels the timer: a non-audio profile
 	 * (HFP, HID, etc.) may connect after the security block window
 	 * without resolving the A2DP failure the timer is meant to catch.
 	 */
 	if (new_state == BTD_SERVICE_STATE_CONNECTED) {
-		struct btd_device *dev = btd_service_get_device(service);
 		struct policy_data *data = find_data(dev);
 
 		if (data && data->grace_timer > 0 &&
