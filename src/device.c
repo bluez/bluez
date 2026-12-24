@@ -5689,8 +5689,8 @@ void device_remove(struct btd_device *device, gboolean remove_stored)
 	DBG("Removing device %s", device->path);
 
 	if (device->auth_retry_id) {
-		device->auth_retry_id = 0;
 		timeout_remove(device->auth_retry_id);
+		device->auth_retry_id = 0;
 	}
 
 	if (device->auto_connect) {
