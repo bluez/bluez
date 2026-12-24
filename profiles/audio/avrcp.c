@@ -4579,7 +4579,8 @@ static void session_destroy(struct avrcp *session, int err)
 
 	service = btd_device_get_service(session->dev, AVRCP_TARGET_UUID);
 	if (service != NULL) {
-		if (session->control_id == 0)
+		if (btd_service_get_state(service) ==
+					BTD_SERVICE_STATE_CONNECTING)
 			btd_service_connecting_complete(service, err);
 		else
 			btd_service_disconnecting_complete(service, 0);
@@ -4587,7 +4588,8 @@ static void session_destroy(struct avrcp *session, int err)
 
 	service = btd_device_get_service(session->dev, AVRCP_REMOTE_UUID);
 	if (service != NULL) {
-		if (session->control_id == 0)
+		if (btd_service_get_state(service) ==
+					BTD_SERVICE_STATE_CONNECTING)
 			btd_service_connecting_complete(service, err);
 		else
 			btd_service_disconnecting_complete(service, 0);
