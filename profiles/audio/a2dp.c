@@ -61,6 +61,9 @@
 
 #define AVDTP_PSM 25
 
+#define COD_RENDERING BIT(18)
+#define COD_CAPTURING BIT(19)
+
 #define MEDIA_ENDPOINT_INTERFACE "org.bluez.MediaEndpoint1"
 
 struct a2dp_stream {
@@ -3681,6 +3684,25 @@ static void a2dp_sink_remove(struct btd_service *service)
 	sink_unregister(service);
 }
 
+static bool skip_source_auto_connect(struct btd_service *service)
+{
+	struct btd_device *dev = btd_service_get_device(service);
+	uint32_t class = btd_device_get_class(dev);
+	struct btd_service *sink;
+
+	/*
+	 * Some speakers advertise both roles but stop playing when both
+	 * streams are opened. A2DP 1.4 section 5.5.1 requires a source
+	 * to set Capturing. Prefer a working sink on rendering-only peers.
+	 */
+	if (!(class & COD_RENDERING) || (class & COD_CAPTURING))
+		return false;
+
+	sink = btd_device_get_service(dev, A2DP_SINK_UUID);
+	return sink && btd_service_get_state(sink) ==
+						BTD_SERVICE_STATE_CONNECTED;
+}
+
 static int a2dp_source_connect(struct btd_service *service)
 {
 	struct btd_device *dev = btd_service_get_device(service);
@@ -3867,6 +3889,7 @@ static struct btd_profile a2dp_source_profile = {
 	.device_remove	= a2dp_source_remove,
 
 	.auto_connect	= true,
+	.skip_auto_connect = skip_source_auto_connect,
 	.connect	= a2dp_source_connect,
 	.disconnect	= a2dp_source_disconnect,
 
