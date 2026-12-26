@@ -36,6 +36,7 @@ struct test_data {
 	struct gatt_db *db;
 	struct bt_bass *bass;
 	struct bt_gatt_server *server;
+	struct bt_gatt_client *client;
 	struct queue *ccc_states;
 	size_t iovcnt;
 	struct iovec *iov;
@@ -487,6 +488,53 @@ struct ccc_state {
 
 #define iov_data(args...) ((const struct iovec[]) { args })
 
+/* ATT: Read By Type Request (0x08) len 6
+ *   Handle range: 0x0001-0xffff
+ *   Attribute type: Server Supported Features (0x2b3a)
+ * ATT: Error Response (0x01) len 4
+ *   Error: Attribute Not Found (0x0a)
+ * ATT: Read By Group Type Request (0x10) len 6
+ *   Primary (0x2800) and Secondary (0x2801) Service discovery
+ * ATT: Read By Type Request (0x08) len 6
+ *   Include (0x2802) and Characteristic (0x2803) discovery
+ * ATT: Read Request (0x0a) len 2
+ *   Handle: 0x0003 Type: Broadcast Receive State (0x2bc8)
+ * ATT: Read Response (0x0b) len 19
+ *   Source_ID: 1
+ *   Source_Address_Type: Public
+ *   Source_Address: c0:07:e8:8b:69:f2
+ *   Source_Adv_SID: 0x00
+ *   Broadcast_ID: 0x001234
+ *   PA_Sync_State: Not synchronized
+ *   BIG_Encryption: Not encrypted
+ *   Num_Subgroups: 1
+ *     BIS_Sync_State: 0x00000001
+ *     Metadata_Length: 4 (no Metadata follows)
+ */
+#define BASS_CL_TRUNCATED_METADATA \
+	EXCHANGE_MTU, \
+	IOV_DATA(0x08, 0x01, 0x00, 0xff, 0xff, 0x3a, 0x2b), \
+	IOV_DATA(0x01, 0x08, 0x01, 0x00, 0x0a), \
+	IOV_DATA(0x10, 0x01, 0x00, 0xff, 0xff, 0x00, 0x28), \
+	IOV_DATA(0x11, 0x06, 0x01, 0x00, 0x09, 0x00, 0x4f, 0x18), \
+	IOV_DATA(0x10, 0x0a, 0x00, 0xff, 0xff, 0x00, 0x28), \
+	IOV_DATA(0x01, 0x10, 0x0a, 0x00, 0x0a), \
+	IOV_DATA(0x10, 0x01, 0x00, 0xff, 0xff, 0x01, 0x28), \
+	IOV_DATA(0x01, 0x10, 0x01, 0x00, 0x0a), \
+	IOV_DATA(0x08, 0x01, 0x00, 0x09, 0x00, 0x02, 0x28), \
+	IOV_DATA(0x01, 0x08, 0x01, 0x00, 0x0a), \
+	DISC_BASS_CHAR, \
+	IOV_DATA(0x0a, 0x03, 0x00), \
+	IOV_DATA(0x0b, 0x01, 0x00, 0xf2, 0x69, 0x8b, 0xe8, 0x07, 0xc0, \
+			0x00, 0x34, 0x12, 0x00, 0x00, 0x00, 0x01, 0x01, \
+			0x00, 0x00, 0x00, 0x04), \
+	IOV_DATA(0x12, 0x04, 0x00, 0x01, 0x00), \
+	IOV_DATA(0x13), \
+	IOV_DATA(0x0a, 0x06, 0x00), \
+	IOV_DATA(0x0b), \
+	IOV_DATA(0x12, 0x07, 0x00, 0x01, 0x00), \
+	IOV_DATA(0x13)
+
 #define define_test(name, function, _cfg, args...)		\
 	do {							\
 		const struct iovec iov[] = { args };		\
@@ -515,6 +563,7 @@ static void test_teardown(const void *user_data)
 	struct test_data *data = (void *)user_data;
 
 	bt_bass_unref(data->bass);
+	bt_gatt_client_unref(data->client);
 	bt_gatt_server_unref(data->server);
 	util_iov_free(data->iov, data->iovcnt);
 
@@ -684,6 +733,57 @@ static void test_server(const void *user_data)
 	bt_att_unref(att);
 }
 
+static void client_ready_cb(bool success, uint8_t att_ecode, void *user_data)
+{
+	struct test_data *data = user_data;
+
+	g_assert(success);
+
+	data->bass = bt_bass_new(data->db, bt_gatt_client_get_db(data->client),
+								BDADDR_ANY);
+	g_assert(data->bass);
+
+	bt_bass_set_debug(data->bass, print_debug, "bt_bass:", NULL);
+
+	g_assert(bt_bass_attach(data->bass, data->client));
+}
+
+static void test_client(const void *user_data)
+{
+	struct test_data *data = (void *)user_data;
+	struct gatt_db *db;
+	struct bt_att *att;
+	struct io *io;
+
+	io = tester_setup_io(data->iov, data->iovcnt);
+	g_assert(io);
+
+	tester_io_set_complete_func(test_complete_cb);
+
+	att = bt_att_new(io_get_fd(io), false);
+	g_assert(att);
+
+	bt_att_set_debug(att, BT_ATT_DEBUG, print_debug, "bt_att:", NULL);
+
+	data->db = gatt_db_new();
+	g_assert(data->db);
+
+	db = gatt_db_new();
+	g_assert(db);
+
+	data->client = bt_gatt_client_new(db, att, 64, 0);
+	g_assert(data->client);
+
+	bt_gatt_client_set_debug(data->client, print_debug, "bt_gatt_client:",
+						NULL);
+
+	bt_gatt_client_ready_register(data->client, client_ready_cb, data,
+						NULL);
+
+	bt_att_unref(att);
+	gatt_db_unref(db);
+}
+
 static void test_sggit(void)
 {
 	/* BASS/SR/SGGIT/SER/BV-01-C [Service GGIT - Broadcast Scan]
@@ -814,12 +914,22 @@ static void test_spe(void)
 				INVALID_SRC_ID);
 }
 
+static void test_cl(void)
+{
+	/* Broadcast Receive State with truncated subgroup Metadata is
+	 * rejected without leaking memory.
+	 */
+	define_test("BASS/CL/Truncated Metadata", test_client, NULL,
+				BASS_CL_TRUNCATED_METADATA);
+}
+
 int main(int argc, char *argv[])
 {
 	tester_init(&argc, &argv);
 
 	test_sggit();
 	test_spe();
+	test_cl();
 
 	return tester_run();
 }
