@@ -188,5 +188,5 @@ int8_t bt_ad_get_tx_power(struct bt_ad *ad);
 struct bt_ad_pattern *bt_ad_pattern_new(uint8_t type, size_t offset,
 					size_t len, const uint8_t *data);
 
-struct bt_ad_pattern *bt_ad_pattern_match(struct bt_ad *ad,
+struct bt_ad_pattern *bt_ad_pattern_match(const uint8_t *data, size_t len,
 							struct queue *patterns);

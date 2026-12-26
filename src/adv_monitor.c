@@ -166,7 +166,8 @@ struct app_match_data {
 };
 
 struct adv_content_filter_info {
-	struct bt_ad *ad;
+	const uint8_t *data;
+	size_t len;
 	struct queue *matched_monitors;	/* List of matched monitors */
 };
 
@@ -1876,7 +1877,7 @@ static void adv_match_per_monitor(void *data, void *user_data)
 
 	patterns = monitor->merged_pattern->patterns;
 	if (monitor->merged_pattern->type == MONITOR_TYPE_OR_PATTERNS &&
-				bt_ad_pattern_match(info->ad, patterns)) {
+			bt_ad_pattern_match(info->data, info->len, patterns)) {
 		goto matched;
 	}
 
@@ -1909,14 +1910,15 @@ static void adv_match_per_app(void *data, void *user_data)
  */
 struct queue *btd_adv_monitor_content_filter(
 				struct btd_adv_monitor_manager *manager,
-				struct bt_ad *ad)
+				const uint8_t *data, size_t len)
 {
 	struct adv_content_filter_info info;
 
-	if (!manager || !ad)
+	if (!manager || !data)
 		return NULL;
 
-	info.ad = ad;
+	info.data = data;
+	info.len = len;
 	info.matched_monitors = NULL;
 
 	queue_foreach(manager->apps, adv_match_per_app, &info);

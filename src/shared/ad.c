@@ -37,10 +37,10 @@ struct bt_ad {
 	struct queue *data;
 };
 
-struct pattern_match_info {
-	struct bt_ad *ad;
-	struct bt_ad_pattern *current_pattern;
-	struct bt_ad_pattern *matched_pattern;
+struct ad_field {
+	uint8_t type;
+	uint8_t len;
+	const uint8_t *data;
 };
 
 struct bt_ad *bt_ad_new(void)
@@ -1322,156 +1322,48 @@ struct bt_ad_pattern *bt_ad_pattern_new(uint8_t type, size_t offset, size_t len,
 	return pattern;
 }
 
-static bool match_manufacturer(const void *data, const void *user_data)
+static bool pattern_match_field(const void *data, const void *match_data)
 {
-	const struct bt_ad_manufacturer_data *manufacturer_data = data;
-	const struct pattern_match_info *info = user_data;
-	const struct bt_ad_pattern *pattern;
-	uint8_t all_data[BT_EA_MAX_DATA_LEN];
+	const struct bt_ad_pattern *pattern = data;
+	const struct ad_field *field = match_data;
 
-	if (!manufacturer_data || !info)
+	if (pattern->type != field->type)
 		return false;
 
-	if (info->matched_pattern)
+	if (field->len < pattern->offset + pattern->len)
 		return false;
 
-	pattern = info->current_pattern;
-
-	if (!pattern || pattern->type != BT_AD_MANUFACTURER_DATA)
-		return false;
-
-	/* Take the manufacturer ID into account */
-	if (manufacturer_data->len + 2 < pattern->offset + pattern->len)
-		return false;
-
-	memcpy(&all_data[0], &manufacturer_data->manufacturer_id, 2);
-	memcpy(&all_data[2], manufacturer_data->data, manufacturer_data->len);
-
-	if (!memcmp(all_data + pattern->offset, pattern->data,
-							pattern->len)) {
-		return true;
-	}
-
-	return false;
+	return !memcmp(field->data + pattern->offset, pattern->data,
+								pattern->len);
 }
 
-static bool match_service(const void *data, const void *user_data)
-{
-	const struct bt_ad_service_data *service_data = data;
-	const struct pattern_match_info *info = user_data;
-	const struct bt_ad_pattern *pattern;
-
-	if (!service_data || !info)
-		return false;
-
-	if (info->matched_pattern)
-		return false;
-
-	pattern = info->current_pattern;
-
-	if (!pattern)
-		return false;
-
-	switch (pattern->type) {
-	case BT_AD_SERVICE_DATA16:
-	case BT_AD_SERVICE_DATA32:
-	case BT_AD_SERVICE_DATA128:
-		break;
-	default:
-		return false;
-	}
-
-	if (service_data->len < pattern->offset + pattern->len)
-		return false;
-
-	if (!memcmp(service_data->data + pattern->offset, pattern->data,
-							pattern->len)) {
-		return true;
-	}
-
-	return false;
-}
-
-static bool match_ad_data(const void *data, const void *user_data)
-{
-	const struct bt_ad_data *ad_data = data;
-	const struct pattern_match_info *info = user_data;
-	const struct bt_ad_pattern *pattern;
-
-	if (!ad_data || !info)
-		return false;
-
-	if (info->matched_pattern)
-		return false;
-
-	pattern = info->current_pattern;
-
-	if (!pattern || ad_data->type != pattern->type)
-		return false;
-
-	if (ad_data->len < pattern->offset + pattern->len)
-		return false;
-
-	if (!memcmp(ad_data->data + pattern->offset, pattern->data,
-								pattern->len)) {
-		return true;
-	}
-
-	return false;
-}
-
-static void pattern_match(void *data, void *user_data)
-{
-	struct bt_ad_pattern *pattern = data;
-	struct pattern_match_info *info = user_data;
-	struct bt_ad *ad;
-	void *matched = NULL;
-
-	if (!pattern || !info)
-		return;
-
-	if (info->matched_pattern)
-		return;
-
-	info->current_pattern = pattern;
-	ad = info->ad;
-
-	if (!ad)
-		return;
-
-	switch (pattern->type) {
-	case BT_AD_MANUFACTURER_DATA:
-		matched = queue_find(ad->manufacturer_data, match_manufacturer,
-				user_data);
-		break;
-	case BT_AD_SERVICE_DATA16:
-	case BT_AD_SERVICE_DATA32:
-	case BT_AD_SERVICE_DATA128:
-		matched = queue_find(ad->service_data, match_service,
-				user_data);
-		break;
-	default:
-		matched = queue_find(ad->data, match_ad_data, user_data);
-		break;
-	}
-
-	if (matched)
-		info->matched_pattern = info->current_pattern;
-}
-
-struct bt_ad_pattern *bt_ad_pattern_match(struct bt_ad *ad,
+struct bt_ad_pattern *bt_ad_pattern_match(const uint8_t *data, size_t len,
 							struct queue *patterns)
 {
-	struct pattern_match_info info;
+	struct iovec iov = {
+		.iov_base = (void *) data,
+		.iov_len = len,
+	};
+	uint8_t elen;
 
-	if (!ad || queue_isempty(patterns))
+	if (!data)
 		return NULL;
 
-	info.ad = ad;
-	info.matched_pattern = NULL;
-	info.current_pattern = NULL;
+	while (util_iov_pull_u8(&iov, &elen)) {
+		struct bt_ad_pattern *pattern;
+		struct ad_field field;
 
-	queue_foreach(patterns, pattern_match, &info);
+		if (elen == 0 || elen > iov.iov_len)
+			break;
 
-	return info.matched_pattern;
+		util_iov_pull_u8(&iov, &field.type);
+		field.len = elen - 1;
+		field.data = util_iov_pull_mem(&iov, field.len);
+
+		pattern = queue_find(patterns, pattern_match_field, &field);
+		if (pattern)
+			return pattern;
+	}
+
+	return NULL;
 }
