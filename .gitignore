@@ -96,6 +96,7 @@ tools/isotest
 tools/iso-tester
 test/bluezutils.pyc
 unit/test-tester
+unit/test-ad
 unit/test-mainloop
 unit/test-ringbuf
 unit/test-queue
