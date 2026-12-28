@@ -6420,6 +6420,12 @@ static void att_disconnected_cb(int err, void *user_data)
 
 	DBG("%s (%d)", strerror(err), err);
 
+	/*
+	 * Persist the GATT database now that profiles have had a chance to
+	 * cache static values while connected (e.g. the HoG Report Map).
+	 */
+	store_gatt_db(device);
+
 	g_slist_foreach(device->services, disconnect_gatt_service, NULL);
 
 	btd_gatt_client_disconnected(device->client_dbus);
