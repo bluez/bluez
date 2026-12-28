@@ -184,7 +184,7 @@ Cache directory file format
 ============================
 
 Each file, named by remote device address, may includes multiple groups
-(General, ServiceRecords, Attributes, Endpoints, NameResolving).
+(General, ServiceRecords, Attributes, ReportMap, Endpoints, NameResolving).
 
 In ServiceRecords, SDP records are stored using their handle as key
 (hexadecimal format).
@@ -230,6 +230,15 @@ how to interpret rest of value:
   Descriptor:
     value:uuid
     uuid
+
+In [ReportMap] group the value of the HID Report Map characteristic (0x2a4b)
+is stored using its value handle as key (hexadecimal format). Some HID over
+GATT devices refuse to serve the Report Map again on a bonded reconnect, so
+the cached value is restored together with the GATT database.
+
+Sample [ReportMap] section:
+  [ReportMap]
+  0026=05010905a101...
 
 Sample Attributes section:
   [Attributes]
