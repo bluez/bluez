@@ -2203,6 +2203,57 @@ static void test_search_chars(gconstpointer data)
 	g_assert(context->req);
 }
 
+/* 7772e5db-3868-4112-a1a9-f2669d106bf3, the BLE-MIDI I/O characteristic */
+static const uint8_t midi_io_uuid[16] = {
+	0x77, 0x72, 0xe5, 0xdb, 0x38, 0x68, 0x41, 0x12,
+	0xa1, 0xa9, 0xf2, 0x66, 0x9d, 0x10, 0x6b, 0xf3
+};
+
+static void search_chars_mixed_cb(bool success, uint8_t att_ecode,
+						struct bt_gatt_result *result,
+						void *user_data)
+{
+	struct context *context = user_data;
+	struct bt_gatt_iter iter;
+	uint16_t start, end, value;
+	uint8_t props, uuid[16];
+
+	g_assert(success);
+	g_assert(bt_gatt_iter_init(&iter, result));
+
+	g_assert(bt_gatt_iter_next_characteristic(&iter, &start, &end, &value,
+							&props, uuid));
+	g_assert_cmpint(start, ==, 0x0011);
+	g_assert_cmpint(value, ==, 0x0012);
+	g_assert_cmpint(props, ==, 0x02);
+
+	g_assert(bt_gatt_iter_next_characteristic(&iter, &start, &end, &value,
+							&props, uuid));
+	g_assert_cmpint(start, ==, 0x0013);
+	g_assert_cmpint(value, ==, 0x0014);
+	g_assert_cmpint(props, ==, 0x1e);
+	g_assert(memcmp(uuid, midi_io_uuid, 16) == 0);
+
+	g_assert(!bt_gatt_iter_next_characteristic(&iter, &start, &end, &value,
+							&props, uuid));
+
+	bt_gatt_request_unref(context->req);
+	context->req = NULL;
+
+	context_quit(context);
+}
+
+static void test_search_chars_mixed(gconstpointer data)
+{
+	struct context *context = create_context(512, data);
+
+	context->req = bt_gatt_discover_characteristics(context->att,
+							0x0010, 0x0020,
+							search_chars_mixed_cb,
+							context, NULL);
+	g_assert(context->req);
+}
+
 static void test_search_descs(gconstpointer data)
 {
 	struct context *context = create_context(512, data);
@@ -3210,6 +3261,24 @@ int main(int argc, char *argv[])
 					0x00, 0x00, 0x00),
 			raw_pdu(0x08, 0x14, 0x00, 0x20, 0x00, 0x03, 0x28),
 			raw_pdu(0x01, 0x08, 0x12, 0x00, 0x0a));
+
+	/*
+	 * Not a qualification test: a response that mixes a 7-octet and a
+	 * 21-octet record under a declared length of 7, as some Roland
+	 * BLE-MIDI devices send. 28 octets divide by 7, so it must be split
+	 * by record, not sliced every 7 octets.
+	 */
+	define_test_att("/gatt/client/discover-chrcs/mixed-length",
+			test_search_chars_mixed, NULL, NULL,
+			MTU_EXCHANGE_CLIENT_PDUS,
+			raw_pdu(0x08, 0x10, 0x00, 0x20, 0x00, 0x03, 0x28),
+			raw_pdu(0x09, 0x07, 0x11, 0x00, 0x02, 0x12, 0x00, 0x25,
+					0x2a, 0x13, 0x00, 0x1e, 0x14, 0x00,
+					0xf3, 0x6b, 0x10, 0x9d, 0x66, 0xf2,
+					0xa9, 0xa1, 0x12, 0x41, 0x68, 0x38,
+					0xdb, 0xe5, 0x72, 0x77),
+			raw_pdu(0x08, 0x14, 0x00, 0x20, 0x00, 0x03, 0x28),
+			raw_pdu(0x01, 0x08, 0x14, 0x00, 0x0a));
 
 	define_test_server("/TP/GAD/SR/BV-04-C/small/1", test_server,
 			ts_small_db, NULL,
