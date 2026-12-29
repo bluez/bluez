@@ -820,6 +820,40 @@ static void test_disconnect(void)
 	mainloop = NULL;
 }
 
+static void test_disconnect_eof_pkt(void)
+{
+	struct test_data d;
+	GObex *obex;
+	GIOChannel *io;
+	ssize_t ret;
+
+	create_endpoints(&obex, &io, SOCK_SEQPACKET);
+
+	d.err = NULL;
+	g_obex_set_disconnect_function(obex, disconn_ev, &d.err);
+
+	d.timer_id = g_timeout_add_seconds(1, timeout, &d);
+
+	mainloop = g_main_loop_new(NULL, FALSE);
+
+	/* An empty packet is read as EOF without G_IO_HUP being set */
+	ret = send(g_io_channel_unix_get_fd(io), "", 0, 0);
+	g_assert_cmpint(ret, ==, 0);
+
+	g_main_loop_run(mainloop);
+
+	g_assert_no_error(d.err);
+
+	if (d.timer_id > 0)
+		g_source_remove(d.timer_id);
+
+	g_io_channel_unref(io);
+	g_obex_unref(obex);
+
+	g_main_loop_unref(mainloop);
+	mainloop = NULL;
+}
+
 static void test_ref_unref(void)
 {
 	GObex *obex;
@@ -1299,6 +1333,8 @@ int main(int argc, char *argv[])
 	g_test_add_func("/gobex/ref_unref", test_ref_unref);
 
 	g_test_add_func("/gobex/test_disconnect", test_disconnect);
+	g_test_add_func("/gobex/test_disconnect_eof_pkt",
+						test_disconnect_eof_pkt);
 
 	g_test_add_func("/gobex/test_recv_connect_stream",
 						test_recv_connect_stream);
