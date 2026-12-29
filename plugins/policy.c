@@ -466,9 +466,19 @@ static void hs_cb(struct btd_service *service, btd_service_state_t old_state,
 		/* Check if service initiate the connection then proceed
 		 * immediately otherwise set timer
 		 */
-		if (btd_service_is_initiator(service))
-			policy_connect(data, sink);
-		else if (btd_service_get_state(sink) !=
+		if (btd_service_is_initiator(service)) {
+			/*
+			 * If the last stream has just been released, e.g.
+			 * since the endpoints are moving to another client,
+			 * the sink remains connected until the AVDTP session
+			 * times out. Check again once that has happened.
+			 */
+			if (btd_service_get_state(sink) ==
+						BTD_SERVICE_STATE_CONNECTED)
+				policy_set_sink_timer(data);
+			else
+				policy_connect(data, sink);
+		} else if (btd_service_get_state(sink) !=
 						BTD_SERVICE_STATE_CONNECTED)
 			policy_set_sink_timer(data);
 		break;
