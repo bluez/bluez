@@ -3350,6 +3350,56 @@ done:
 		op->callback(success, att_ecode, op->user_data);
 }
 
+struct write_long_value_op {
+	bt_gatt_client_callback_t callback;
+	void *user_data;
+	bt_gatt_client_destroy_func_t destroy;
+};
+
+static void write_long_value_cb(bool success, bool reliable_error,
+					uint8_t att_ecode, void *user_data)
+{
+	struct write_long_value_op *op = user_data;
+
+	if (op->callback)
+		op->callback(success, att_ecode, op->user_data);
+}
+
+static void write_long_value_op_free(void *data)
+{
+	struct write_long_value_op *op = data;
+
+	if (op->destroy)
+		op->destroy(op->user_data);
+
+	free(op);
+}
+
+static unsigned int write_long_value(struct bt_gatt_client *client,
+					uint16_t value_handle,
+					const uint8_t *value, uint16_t length,
+					bt_gatt_client_callback_t callback,
+					void *user_data,
+					bt_gatt_client_destroy_func_t destroy)
+{
+	struct write_long_value_op *op;
+	unsigned int id;
+
+	op = new0(struct write_long_value_op, 1);
+	op->callback = callback;
+	op->user_data = user_data;
+	op->destroy = destroy;
+
+	id = bt_gatt_client_write_long_value(client, false, value_handle, 0,
+						value, length,
+						write_long_value_cb, op,
+						write_long_value_op_free);
+	if (!id)
+		free(op);
+
+	return id;
+}
+
 unsigned int bt_gatt_client_write_value(struct bt_gatt_client *client,
 					uint16_t value_handle,
 					const uint8_t *value, uint16_t length,
@@ -3359,11 +3409,20 @@ unsigned int bt_gatt_client_write_value(struct bt_gatt_client *client,
 {
 	struct request *req;
 	struct write_op *op;
-	uint8_t *pdu = newa(uint8_t, 2 + length);
-	struct iovec iov = { pdu, 0 };
+	struct iovec iov = { };
 
 	if (!client)
 		return 0;
+
+	/*
+	 * A Write Request carries at most ATT_MTU - 3 octets of value, write
+	 * longer values with Prepare Write and Execute Write.
+	 */
+	if (length > bt_gatt_client_get_mtu(client) - 3)
+		return write_long_value(client, value_handle, value, length,
+						callback, user_data, destroy);
+
+	iov.iov_base = newa(uint8_t, 2 + length);
 
 	op = new0(struct write_op, 1);
 
