@@ -4685,7 +4685,7 @@ static struct avrcp_server *avrcp_server_register(struct btd_adapter *adapter)
 	struct avrcp_server *server;
 	bool browsing;
 
-	if (avctp_register(adapter, TRUE, &browsing) < 0)
+	if (avctp_register(adapter, btd_opts.role_switch, &browsing) < 0)
 		return NULL;
 
 	server = g_new0(struct avrcp_server, 1);
