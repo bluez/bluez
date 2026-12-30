@@ -2155,7 +2155,7 @@ bool bt_att_set_security(struct bt_att *att, int level)
 
 	chan = queue_peek_tail(att->chans);
 	if (!chan)
-		return -ENOTCONN;
+		return false;
 
 	return bt_att_chan_set_security(chan, level);
 }
