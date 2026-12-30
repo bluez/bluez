@@ -1241,6 +1241,84 @@ static bool discovery_parse_services(struct discovery_op *op, bool primary,
 	return true;
 }
 
+static bool service_has_uuid16(const struct gatt_db_attribute *attr)
+{
+	bt_uuid_t uuid, uuid128, uuid16;
+
+	if (!gatt_db_attribute_get_service_uuid(attr, &uuid))
+		return false;
+
+	/* The UUID is a 16-bit one if shortening it does not change it */
+	bt_uuid_to_uuid128(&uuid, &uuid128);
+	bt_uuid16_create(&uuid16, get_be16(&uuid128.value.u128.data[2]));
+
+	return !bt_uuid_cmp(&uuid, &uuid16);
+}
+
+static struct gatt_db_attribute *prev_pending_svc(struct discovery_op *op,
+						struct gatt_db_attribute *attr)
+{
+	uint16_t handle = gatt_db_attribute_get_handle(attr);
+	struct gatt_db_attribute *prev = NULL;
+	const struct queue_entry *entry;
+
+	/* Secondary services are queued last, so this is not in handle order */
+	for (entry = queue_get_entries(op->pending_svcs); entry;
+							entry = entry->next) {
+		struct gatt_db_attribute *svc = entry->data;
+		uint16_t start = gatt_db_attribute_get_handle(svc);
+
+		if (start < handle && (!prev ||
+				start > gatt_db_attribute_get_handle(prev)))
+			prev = svc;
+	}
+
+	return prev;
+}
+
+/*
+ * The records of a Read By Type Response all have the same length, so a server
+ * has to end the response where the size of the characteristic UUIDs changes.
+ * Some devices (e.g. the Roland FP-E50 and GO:KEYS BLE-MIDI keyboards) do not,
+ * and mix both sizes in one response, which cannot be parsed reliably.
+ *
+ * Characteristics normally use the same UUID size as their service, so never
+ * let a range span services whose UUID sizes differ. Neighbouring services of
+ * the same size are still discovered together.
+ */
+static void split_discov_ranges(struct discovery_op *op)
+{
+	const struct queue_entry *entry;
+
+	for (entry = queue_get_entries(op->pending_svcs); entry;
+							entry = entry->next) {
+		struct gatt_db_attribute *attr = entry->data;
+		struct gatt_db_attribute *prev = prev_pending_svc(op, attr);
+		struct handle_range match_range, *range, *new_range;
+		uint16_t start;
+
+		if (!prev || service_has_uuid16(prev) ==
+						service_has_uuid16(attr))
+			continue;
+
+		start = gatt_db_attribute_get_handle(attr);
+		match_range.start = start;
+		match_range.end = start;
+
+		range = queue_find(op->discov_ranges, match_handle_range,
+								&match_range);
+		if (!range || range->start == start)
+			continue;
+
+		new_range = range_new(start, range->end);
+		if (!new_range)
+			continue;
+
+		queue_push_after(op->discov_ranges, range, new_range);
+		range->end = start - 1;
+	}
+}
+
 static void discover_secondary_cb(bool success, uint8_t att_ecode,
 						struct bt_gatt_result *result,
 						void *user_data)
@@ -1288,6 +1366,8 @@ next:
 		remove_discov_range(op, 1, op->svc_first - 1);
 	if (op->svc_last < 0xffff)
 		remove_discov_range(op, op->svc_last + 1, 0xffff);
+
+	split_discov_ranges(op);
 
 	range = queue_peek_head(op->discov_ranges);
 
