@@ -94,6 +94,7 @@ tools/check-selftest
 tools/bneptest
 tools/isotest
 tools/iso-tester
+tools/pa-tester
 test/bluezutils.pyc
 unit/test-tester
 unit/test-ad
