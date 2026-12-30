@@ -75,6 +75,9 @@ struct obc_transfer {
 	gint64 transferred;
 	gint64 progress;
 	guint progress_id;
+	gboolean has_error_code;
+	uint8_t error_code;	/* OBEX response code, if the remote refused */
+	char *error_message;
 };
 
 static GQuark obc_transfer_error_quark(void)
@@ -383,6 +386,44 @@ static gboolean get_session(const GDBusPropertyTable *property,
 	return TRUE;
 }
 
+static gboolean error_code_exists(const GDBusPropertyTable *property,
+								void *data)
+{
+	struct obc_transfer *transfer = data;
+
+	return transfer->has_error_code;
+}
+
+static gboolean get_error_code(const GDBusPropertyTable *property,
+					DBusMessageIter *iter, void *data)
+{
+	struct obc_transfer *transfer = data;
+
+	dbus_message_iter_append_basic(iter, DBUS_TYPE_BYTE,
+						&transfer->error_code);
+
+	return TRUE;
+}
+
+static gboolean error_message_exists(const GDBusPropertyTable *property,
+								void *data)
+{
+	struct obc_transfer *transfer = data;
+
+	return transfer->error_message != NULL;
+}
+
+static gboolean get_error_message(const GDBusPropertyTable *property,
+					DBusMessageIter *iter, void *data)
+{
+	struct obc_transfer *transfer = data;
+
+	dbus_message_iter_append_basic(iter, DBUS_TYPE_STRING,
+						&transfer->error_message);
+
+	return TRUE;
+}
+
 static const GDBusMethodTable obc_transfer_methods[] = {
 	{ GDBUS_METHOD("Suspend", NULL, NULL, obc_transfer_suspend) },
 	{ GDBUS_METHOD("Resume", NULL, NULL, obc_transfer_resume) },
@@ -398,6 +439,8 @@ static const GDBusPropertyTable obc_transfer_properties[] = {
 	{ "Filename", "s", get_filename, NULL, filename_exists },
 	{ "Transferred", "t", get_transferred, NULL, transferred_exists },
 	{ "Session", "o", get_session },
+	{ "ErrorCode", "y", get_error_code, NULL, error_code_exists },
+	{ "ErrorMessage", "s", get_error_message, NULL, error_message_exists },
 	{ }
 };
 
@@ -454,6 +497,7 @@ static void obc_transfer_free(struct obc_transfer *transfer)
 	g_free(transfer->filename);
 	g_free(transfer->name);
 	g_free(transfer->type);
+	g_free(transfer->error_message);
 	g_free(transfer->session);
 	g_free(transfer->path);
 	g_free(transfer);
@@ -672,10 +716,27 @@ static void xfer_complete(GObex *obex, GError *err, gpointer user_data)
 	if (transfer->status == TRANSFER_STATUS_SUSPENDED)
 		g_obex_resume(transfer->obex);
 
-	if (err)
+	if (err) {
+		/* Publish the reason before the status, so that a client
+		 * that sees "error" can read it at once. */
+		g_free(transfer->error_message);
+		transfer->error_message = g_strdup(err->message);
+		g_dbus_emit_property_changed(transfer->conn, transfer->path,
+					TRANSFER_INTERFACE, "ErrorMessage");
+
+		transfer->has_error_code = err->domain == G_OBEX_ERROR &&
+						G_OBEX_PROTO_ERROR(err->code);
+		if (transfer->has_error_code) {
+			transfer->error_code = err->code;
+			g_dbus_emit_property_changed(transfer->conn,
+					transfer->path, TRANSFER_INTERFACE,
+					"ErrorCode");
+		}
+
 		transfer_set_status(transfer, TRANSFER_STATUS_ERROR);
-	else
+	} else {
 		transfer_set_status(transfer, TRANSFER_STATUS_COMPLETE);
+	}
 
 	if (callback == NULL)
 		return;

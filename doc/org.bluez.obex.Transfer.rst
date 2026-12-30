@@ -77,6 +77,22 @@ object Session [readonly]
 
 The object path of the session the transfer belongs to.
 
+byte ErrorCode [readonly, optional]
+```````````````````````````````````
+
+OBEX response code (without the final bit) with which the remote device
+refused the transfer, for example 0x4f for "Unsupported Media Type".
+
+Only present when **Status** is **"error"** and the failure is an error
+response of the remote device (not a cancellation, a timeout or a disconnection).
+
+string ErrorMessage [readonly, optional]
+````````````````````````````````````````
+
+Human readable reason of the failure, as logged by obexd.
+
+Only present when **Status** is **"error"**. It is set before **Status** changes.
+
 string Name [readonly, optional]
 ````````````````````````````````
 
