@@ -5931,6 +5931,12 @@ static int cmd_set_ext_adv_enable(struct btdev *dev, const void *data,
 			goto exit_complete;
 		}
 
+		/* Disabling a set which is already disabled has no effect
+		 * (Core, Vol 4, Part E, 7.8.56)
+		 */
+		if (!cmd->enable && !ext_adv->enable)
+			continue;
+
 		if (ext_adv->enable == cmd->enable) {
 			status = BT_HCI_ERR_COMMAND_DISALLOWED;
 			goto exit_complete;
@@ -6623,6 +6629,15 @@ static int cmd_set_pa_enable(struct btdev *dev, const void *data, uint8_t len)
 	if (!queue_find(dev->le_ext_adv, match_ext_adv_handle,
 					UINT_TO_PTR(cmd->handle))) {
 		status = BT_HCI_ERR_UNKNOWN_ADVERTISING_ID;
+	} else if (!cmd->enable && (!dev->le_pa_enable ||
+					cmd->handle != dev->le_pa_handle)) {
+		/* Disabling a train which is already disabled has no effect
+		 * (Core, Vol 4, Part E, 7.8.63)
+		 */
+		status = BT_HCI_ERR_SUCCESS;
+		cmd_complete(dev, BT_HCI_CMD_LE_SET_PA_ENABLE, &status,
+							sizeof(status));
+		return 0;
 	} else if (cmd->handle != dev->le_pa_handle ||
 					dev->le_pa_enable == cmd->enable) {
 		/* There is one train, on the set which has the parameters */
