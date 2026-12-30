@@ -588,12 +588,36 @@ static void output_written_cb(bool success, uint8_t att_ecode,
 		DBG(hog, "Write output report failed: 0x%02x", att_ecode);
 }
 
+/*
+ * A Write Request carries at most ATT_MTU - 3 octets of value, a longer
+ * Report value has to be written with Prepare Write and Execute Write.
+ */
+static bool report_needs_long_write(struct bt_hog *hog, size_t size)
+{
+	return size > (size_t) bt_gatt_client_get_mtu(hog->client) - 3;
+}
+
+static void output_written_long_cb(bool success, bool reliable_error,
+					uint8_t att_ecode, void *user_data)
+{
+	output_written_cb(success, att_ecode, user_data);
+}
+
 static void write_output(struct bt_hog *hog, struct report *report,
 					const uint8_t *data, size_t size)
 {
-	if (!bt_gatt_client_write_value(hog->client, report->value_handle,
-					data, size, output_written_cb, hog,
-					NULL))
+	unsigned int id;
+
+	if (report_needs_long_write(hog, size))
+		id = bt_gatt_client_write_long_value(hog->client, false,
+					report->value_handle, 0, data, size,
+					output_written_long_cb, hog, NULL);
+	else
+		id = bt_gatt_client_write_value(hog->client,
+					report->value_handle, data, size,
+					output_written_cb, hog, NULL);
+
+	if (!id)
 		DBG(hog, "Could not write report 0x%04x",
 						report->value_handle);
 }
@@ -706,6 +730,12 @@ static void set_report_cb(bool success, uint8_t att_ecode, void *user_data)
 	set_report_reply(hog, success ? 0 : att_ecode);
 }
 
+static void set_report_long_cb(bool success, bool reliable_error,
+					uint8_t att_ecode, void *user_data)
+{
+	set_report_cb(success, att_ecode, user_data);
+}
+
 static void set_report(struct uhid_event *ev, void *user_data)
 {
 	struct bt_hog *hog = user_data;
@@ -747,10 +777,15 @@ static void set_report(struct uhid_event *ev, void *user_data)
 	DBG(hog, "Sending report type %d ID %d to handle 0x%X", report->type,
 				report->id, report->value_handle);
 
-	hog->setrep_att = bt_gatt_client_write_value(hog->client,
-						report->value_handle,
-						data, size, set_report_cb,
-						hog, NULL);
+	if (report_needs_long_write(hog, size))
+		hog->setrep_att = bt_gatt_client_write_long_value(hog->client,
+					false, report->value_handle, 0,
+					data, size, set_report_long_cb,
+					hog, NULL);
+	else
+		hog->setrep_att = bt_gatt_client_write_value(hog->client,
+					report->value_handle, data, size,
+					set_report_cb, hog, NULL);
 	if (!hog->setrep_att)
 		set_report_reply(hog, ENOMEM);
 }
