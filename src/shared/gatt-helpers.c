@@ -1278,6 +1278,116 @@ struct bt_gatt_request *bt_gatt_discover_included_services(struct bt_att *att,
 	return bt_gatt_request_ref(op);
 }
 
+/*
+ * A Read By Type Response to characteristic discovery must hold records of
+ * one length, 7 octets for a 16-bit UUID or 21 for a 128-bit one (Core Spec,
+ * Vol 3, Part F, 3.4.4.2). Some devices (e.g. the Roland BLE-MIDI keyboards
+ * FP-E50 and GO:KEYS) mix both lengths in one response. When the total still
+ * divides by the declared length, the list is silently sliced at the wrong
+ * offsets and the 128-bit characteristics come out as bogus 16-bit ones.
+ *
+ * A characteristic value attribute always immediately follows its
+ * declaration (Vol 3, Part G, 3.3.2), so in every well-formed record the
+ * value handle is the declaration handle + 1 and declaration handles
+ * increase. chrc_list_uniform() checks a response against that; when it
+ * fails, chrc_list_split() tries to walk the list record by record and
+ * appends each record as its own chunk, which the iterator already handles.
+ */
+static bool chrc_record_ok(const uint8_t *buf, size_t len, size_t off,
+						size_t rec_len, uint16_t prev)
+{
+	uint16_t handle, value_handle;
+
+	if (off + rec_len > len)
+		return false;
+
+	handle = get_le16(buf + off);
+	value_handle = get_le16(buf + off + 3);
+
+	return handle > prev && value_handle == handle + 1;
+}
+
+static bool chrc_list_uniform(const uint8_t *buf, size_t len,
+							size_t data_length)
+{
+	uint16_t prev = 0;
+	size_t off;
+
+	if (!len || len % data_length)
+		return false;
+
+	for (off = 0; off < len; off += data_length) {
+		if (!chrc_record_ok(buf, len, off, data_length, prev))
+			return false;
+
+		prev = get_le16(buf + off);
+	}
+
+	return true;
+}
+
+static size_t chrc_next_len(const uint8_t *buf, size_t len, size_t off,
+								uint16_t prev)
+{
+	static const size_t lens[] = { 7, 21 };
+	unsigned int i;
+
+	for (i = 0; i < 2; i++) {
+		size_t end = off + lens[i];
+		uint16_t handle;
+
+		if (!chrc_record_ok(buf, len, off, lens[i], prev))
+			continue;
+
+		/* The rest must be empty or start with a valid record too */
+		if (end == len)
+			return lens[i];
+
+		handle = get_le16(buf + off);
+		if (chrc_record_ok(buf, len, end, 7, handle))
+			return lens[i];
+	}
+
+	return 0;
+}
+
+static bool chrc_list_split(uint8_t opcode, const uint8_t *buf, size_t len,
+				struct bt_gatt_request *op,
+				uint16_t *last_handle)
+{
+	uint16_t prev = 0;
+	size_t off = 0;
+
+	/* Check the whole list before appending anything */
+	while (off < len) {
+		size_t rec_len = chrc_next_len(buf, len, off, prev);
+
+		if (!rec_len)
+			return false;
+
+		prev = get_le16(buf + off);
+		off += rec_len;
+	}
+
+	prev = 0;
+	off = 0;
+
+	while (off < len) {
+		size_t rec_len = chrc_next_len(buf, len, off, prev);
+
+		if (!result_append(opcode, buf + off, rec_len,
+								rec_len, op))
+			return false;
+
+		prev = get_le16(buf + off);
+		off += rec_len;
+	}
+
+	*last_handle = prev;
+
+	return true;
+}
+
 static void discover_chrcs_cb(uint8_t opcode, const void *pdu,
 					uint16_t length, void *user_data)
 {
@@ -1312,8 +1422,22 @@ static void discover_chrcs_cb(uint8_t opcode, const void *pdu,
 		goto done;
 	}
 
-	if ((data_length != 7 && data_length != 21) ||
-					(iov.iov_len % data_length)) {
+	if (data_length != 7 && data_length != 21) {
+		success = false;
+		goto done;
+	}
+
+	/*
+	 * A list that is not well formed at the declared length may hold
+	 * records of mixed length; if it splits cleanly, take it that way.
+	 * Otherwise keep the previous behaviour.
+	 */
+	if (!chrc_list_uniform(iov.iov_base, iov.iov_len, data_length) &&
+			chrc_list_split(opcode, iov.iov_base, iov.iov_len, op,
+							&last_handle))
+		goto next;
+
+	if (iov.iov_len % data_length) {
 		success = false;
 		goto done;
 	}
@@ -1327,6 +1451,8 @@ static void discover_chrcs_cb(uint8_t opcode, const void *pdu,
 		success = false;
 		goto done;
 	}
+
+next:
 
 	/*
 	 * If last handle is lower from previous start handle then it is smth

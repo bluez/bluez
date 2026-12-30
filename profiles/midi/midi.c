@@ -77,6 +77,16 @@ static bool midi_write_cb(struct io *io, void *user_data)
 
 		midi_read_ev(&midi->midi_out, event, foreach_cb, midi);
 
+		/*
+		 * Send each event in a packet of its own. Some devices (e.g.
+		 * the Roland FP-E50) voice the first event of a packet that
+		 * carries several and then stop voicing anything at all.
+		 */
+		if (midi_write_has_data(&midi->midi_out)) {
+			foreach_cb(&midi->midi_out, midi);
+			midi_write_reset(&midi->midi_out);
+		}
+
 	} while (err > 0);
 
 	if (midi_write_has_data(&midi->midi_out))
