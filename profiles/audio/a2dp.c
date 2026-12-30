@@ -1745,7 +1745,7 @@ static void abort_cfm(struct avdtp *session, struct avdtp_local_sep *sep,
 	if (!setup)
 		return;
 
-	if (setup_reconfigure(setup))
+	if (setup_reconfigure(setup) || setup->stream != stream)
 		return;
 
 	setup_unref(setup);
@@ -3546,7 +3546,7 @@ gboolean a2dp_cancel(unsigned int id)
 			if (!setup->cb) {
 				DBG("aborting setup %p", setup);
 				if (!avdtp_abort(setup->session, setup->stream))
-					return TRUE;
+					setup->stream = NULL;
 			}
 
 			setup_unref(setup);
