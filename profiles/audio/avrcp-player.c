@@ -75,6 +75,13 @@ static GList *lp_list_metadata(void *user_data)
 	return local_player_list_metadata(p->lp);
 }
 
+static const char *lp_get_cover_art(void *user_data)
+{
+	struct player_link *p = user_data;
+
+	return local_player_get_cover_art(p->lp);
+}
+
 static const char *lp_get_status(void *user_data)
 {
 	struct player_link *p = user_data;
@@ -145,6 +152,7 @@ static struct avrcp_player_cb avrcp_cb = {
 	.list_metadata = lp_list_metadata,
 	.get_uid = lp_get_uid,
 	.get_metadata = lp_get_metadata,
+	.get_cover_art = lp_get_cover_art,
 	.get_position = lp_get_position,
 	.get_duration = lp_get_duration,
 	.get_status = lp_get_status,

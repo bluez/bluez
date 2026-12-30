@@ -39,7 +39,10 @@ builtin_sources += profiles/audio/control.h profiles/audio/control.c \
 			profiles/audio/avrcp.h profiles/audio/avrcp.c \
 			profiles/audio/avrcp-parse.h \
 			profiles/audio/avrcp-parse.c \
-			profiles/audio/avrcp-player.c
+			profiles/audio/avrcp-player.c \
+			profiles/audio/avrcp-cover-art.h \
+			profiles/audio/avrcp-cover-art.c \
+			$(gobex_sources)
 endif
 
 if NETWORK

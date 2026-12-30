@@ -183,6 +183,7 @@ static const char *avdtp_options[] = {
 static const char *avrcp_options[] = {
 	"VolumeWithoutTarget",
 	"VolumeCategory",
+	"CoverArt",
 	NULL
 };
 
@@ -1407,6 +1408,9 @@ static void parse_avrcp(GKeyFile *config)
 	parse_config_bool(config, "AVRCP",
 		"VolumeCategory",
 		&btd_opts.avrcp.volume_category);
+	parse_config_bool(config, "AVRCP",
+		"CoverArt",
+		&btd_opts.avrcp.cover_art);
 }
 
 static void parse_input(GKeyFile *config)
@@ -1538,6 +1542,7 @@ static void init_defaults(void)
 
 	btd_opts.avrcp.volume_without_target = false;
 	btd_opts.avrcp.volume_category = true;
+	btd_opts.avrcp.cover_art = true;
 
 	btd_opts.input.long_report_map = true;
 
