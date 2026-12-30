@@ -82,6 +82,12 @@ struct btd_profile {
 						struct btd_adapter *adapter);
 	void (*adapter_remove) (struct btd_profile *p,
 						struct btd_adapter *adapter);
+
+	/*
+	 * Return true if an earlier service already satisfied the request.
+	 * Checked just before connecting, except for ConnectProfile.
+	 */
+	bool (*skip_auto_connect)(struct btd_service *service);
 };
 
 void btd_profile_foreach(void (*func)(struct btd_profile *p, void *data),
