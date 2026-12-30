@@ -2417,15 +2417,22 @@ static DBusMessage *dev_disconnect(DBusConnection *conn, DBusMessage *msg,
 	return NULL;
 }
 
-static int connect_next(struct btd_device *dev)
+static int connect_next(struct btd_device *dev, bool auto_connect)
 {
 	struct btd_service *service;
+	struct btd_profile *p;
 	int err = -ENOENT;
 
 	while (dev->pending) {
 		service = dev->pending->data;
+		p = btd_service_get_profile(service);
 
-		err = btd_service_connect(service);
+		if (auto_connect && p->skip_auto_connect &&
+						p->skip_auto_connect(service))
+			err = -EALREADY;
+		else
+			err = btd_service_connect(service);
+
 		if (!err)
 			return 0;
 
@@ -2471,7 +2478,7 @@ static void device_profile_connected(struct btd_device *dev,
 	if (profile != btd_service_get_profile(pending))
 		return;
 
-	if (connect_next(dev) == 0)
+	if (connect_next(dev, true) == 0)
 		return;
 
 done:
@@ -2814,7 +2821,7 @@ static void device_browse_cb(struct btd_device *dev, int err, void *user_data)
 	/* If there are not errors with discovery proceed conecting services */
 	if (!err) {
 		dev->pending = create_pending_list(dev, NULL);
-		connect_next(dev);
+		connect_next(dev, true);
 	}
 }
 
@@ -2862,7 +2869,7 @@ int btd_device_connect_services(struct btd_device *dev, GSList *services)
 		dev->pending = create_pending_list(dev, NULL);
 	}
 
-	return connect_next(dev);
+	return connect_next(dev, true);
 }
 
 DBusMessage *device_connect_profiles(struct btd_device *dev,
@@ -2903,7 +2910,7 @@ DBusMessage *device_connect_profiles(struct btd_device *dev,
 		goto resolve_services;
 	}
 
-	err = connect_next(dev);
+	err = connect_next(dev, !uuid);
 	if (err < 0) {
 		if (err == -EALREADY)
 			return dbus_message_new_method_return(msg);
@@ -5993,7 +6000,7 @@ void device_probe_profile(gpointer a, gpointer b)
 	device->pending = g_slist_append(device->pending, service);
 
 	if (g_slist_length(device->pending) == 1)
-		connect_next(device);
+		connect_next(device, true);
 }
 
 void device_remove_profile(gpointer a, gpointer b)
