@@ -2796,13 +2796,14 @@ static bool match_req_id(const void *a, const void *b)
 	return req->id == id;
 }
 
+static void start_next_long_write(struct bt_gatt_client *client);
+
 static void cancel_long_write_cb(uint8_t opcode, const void *pdu, uint16_t len,
 								void *user_data)
 {
 	struct bt_gatt_client *client = user_data;
 
-	if (queue_isempty(client->long_write_queue))
-		client->in_long_write = false;
+	start_next_long_write(client);
 }
 
 static bool cancel_long_write_req(struct bt_gatt_client *client,
@@ -2815,8 +2816,14 @@ static bool cancel_long_write_req(struct bt_gatt_client *client,
 	 * has been sent so far.Let's just remove if from the queue.
 	 * Otherwise execute write needs to be send.
 	 */
-	if (!req->att_id)
-		return queue_remove(client->long_write_queue, req);
+	if (!req->att_id) {
+		if (!queue_remove(client->long_write_queue, req))
+			return false;
+
+		/* Drop the reference held by the queue */
+		request_unref(req);
+		return true;
+	}
 
 	return !!bt_att_send(client->att, BT_ATT_OP_EXEC_WRITE_REQ, &pdu,
 							sizeof(pdu),
@@ -3508,6 +3515,13 @@ static void execute_write_cb(uint8_t opcode, const void *pdu, uint16_t length,
 	bool success = op->success;
 	uint8_t att_ecode = op->att_ecode;
 
+	/*
+	 * The write has been canceled: the Execute Write sent to cancel it
+	 * starts the next long write.
+	 */
+	if (req->removed)
+		return;
+
 	if (opcode == BT_ATT_OP_ERROR_RSP) {
 		success = false;
 		att_ecode = process_error(pdu, length);
@@ -3572,6 +3586,13 @@ static void prepare_write_cb(uint8_t opcode, const void *pdu, uint16_t length,
 	bool reliable_error = false;
 	uint8_t att_ecode = 0;
 	uint16_t next_index;
+
+	/*
+	 * The write has been canceled: stop here, the Execute Write sent to
+	 * cancel it discards the prepared values.
+	 */
+	if (req->removed)
+		return;
 
 	if (opcode == BT_ATT_OP_ERROR_RSP) {
 		success = false;
