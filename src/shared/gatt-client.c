@@ -3439,12 +3439,27 @@ static void handle_next_prep_write(struct request *req)
 	util_iov_push_le16(&iov, op->offset + op->index);
 	util_iov_push_mem(&iov, op->cur_length, op->value + op->index);
 
-	err = bt_att_resend(op->client->att, req->att_id,
+	/*
+	 * A queued long write has no ATT request yet: its first Prepare Write
+	 * is a new request, the following ones are sent in its place.
+	 */
+	if (!req->att_id) {
+		req->att_id = bt_att_send(op->client->att,
 						BT_ATT_OP_PREP_WRITE_REQ,
 						iov.iov_base, iov.iov_len,
 						prepare_write_cb,
 						request_ref(req),
 						request_unref);
+		err = !req->att_id;
+	} else {
+		err = bt_att_resend(op->client->att, req->att_id,
+						BT_ATT_OP_PREP_WRITE_REQ,
+						iov.iov_base, iov.iov_len,
+						prepare_write_cb,
+						request_ref(req),
+						request_unref);
+	}
+
 	if (err) {
 		request_unref(req);
 		success = false;
