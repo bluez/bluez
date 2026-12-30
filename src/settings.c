@@ -13,6 +13,7 @@
 
 #include <stdbool.h>
 #include <errno.h>
+#include <string.h>
 
 #include <glib.h>
 
@@ -30,6 +31,10 @@
 #define GATT_INCLUDE_UUID_STR "2802"
 #define GATT_CHARAC_UUID_STR "2803"
 
+#define GATT_CHARAC_REPORT_MAP_UUID 0x2A4B
+
+#define REPORT_MAP_GROUP "ReportMap"
+
 static ssize_t str2val(const char *str, uint8_t *val, size_t len)
 {
 	const char *pos = str;
@@ -42,6 +47,21 @@ static ssize_t str2val(const char *str, uint8_t *val, size_t len)
 	}
 
 	return i;
+}
+
+static char *val2str(const uint8_t *val, size_t len)
+{
+	char *str;
+	size_t i;
+
+	str = g_malloc(len * 2 + 1);
+
+	for (i = 0; i < len; i++)
+		sprintf(str + (i * 2), "%02hhx", val[i]);
+
+	str[len * 2] = '\0';
+
+	return str;
 }
 
 static void load_desc_value(struct gatt_db_attribute *attrib, int err,
@@ -306,6 +326,55 @@ static int gatt_db_load(struct gatt_db *db, GKeyFile *key_file, char **keys)
 	return 0;
 }
 
+static void restore_report_maps(struct gatt_db *db, GKeyFile *key_file)
+{
+	char **keys, **key;
+
+	keys = g_key_file_get_keys(key_file, REPORT_MAP_GROUP, NULL, NULL);
+	if (!keys)
+		return;
+
+	for (key = keys; *key; key++) {
+		char *hex;
+		uint16_t handle;
+		size_t hex_len, len;
+		uint8_t *buf;
+		struct gatt_db_attribute *attr;
+
+		if (sscanf(*key, "%04hx", &handle) != 1)
+			continue;
+
+		hex = g_key_file_get_string(key_file, REPORT_MAP_GROUP, *key,
+									NULL);
+		if (!hex)
+			continue;
+
+		hex_len = strlen(hex);
+		len = hex_len / 2;
+
+		if (!len || (hex_len % 2)) {
+			g_free(hex);
+			continue;
+		}
+
+		buf = g_malloc(len);
+		if (str2val(hex, buf, len) != (ssize_t) len) {
+			g_free(buf);
+			g_free(hex);
+			continue;
+		}
+		g_free(hex);
+
+		attr = gatt_db_get_attribute(db, handle);
+		if (attr)
+			gatt_db_attribute_write(attr, 0, buf, len, 0, NULL,
+								NULL, NULL);
+		g_free(buf);
+	}
+
+	g_strfreev(keys);
+}
+
 int btd_settings_gatt_db_load(struct gatt_db *db, const char *filename)
 {
 	char **keys;
@@ -328,6 +397,8 @@ int btd_settings_gatt_db_load(struct gatt_db *db, const char *filename)
 	}
 
 	err = gatt_db_load(db, key_file, keys);
+	if (!err)
+		restore_report_maps(db, key_file);
 
 	g_strfreev(keys);
 	g_key_file_free(key_file);
@@ -351,6 +422,24 @@ static void db_hash_read_value_cb(struct gatt_db_attribute *attrib,
 		return;
 
 	*hash = value;
+}
+
+struct attr_value {
+	const uint8_t *value;
+	size_t length;
+};
+
+static void attr_read_value_cb(struct gatt_db_attribute *attrib, int err,
+				const uint8_t *value, size_t length,
+				void *user_data)
+{
+	struct attr_value *out = user_data;
+
+	if (err || !value || !length)
+		return;
+
+	out->value = value;
+	out->length = length;
 }
 
 static void store_desc(struct gatt_db_attribute *attr, void *user_data)
@@ -381,10 +470,10 @@ static void store_chrc(struct gatt_db_attribute *attr, void *user_data)
 {
 	struct gatt_saver *saver = user_data;
 	GKeyFile *key_file = saver->key_file;
-	char handle[6], value[100], uuid_str[MAX_LEN_UUID_STR];
+	char handle[6], vhandle[6], value[100], uuid_str[MAX_LEN_UUID_STR];
 	uint16_t handle_num, value_handle;
 	uint8_t properties;
-	bt_uuid_t uuid, hash_uuid;
+	bt_uuid_t uuid, hash_uuid, report_map_uuid;
 
 	if (!gatt_db_attribute_get_char_data(attr, &handle_num, &value_handle,
 						&properties, &saver->ext_props,
@@ -395,6 +484,31 @@ static void store_chrc(struct gatt_db_attribute *attr, void *user_data)
 
 	sprintf(handle, "%04hx", handle_num);
 	bt_uuid_to_string(&uuid, uuid_str, sizeof(uuid_str));
+
+	/*
+	 * Persist the Report Map if it has been cached in the GATT database.
+	 * Some controllers only serve it while pairing and reject reads on
+	 * subsequent reconnects, which prevents HoG from creating the uHID
+	 * device.
+	 */
+	bt_uuid16_create(&report_map_uuid, GATT_CHARAC_REPORT_MAP_UUID);
+	if (!bt_uuid_cmp(&uuid, &report_map_uuid)) {
+		struct gatt_db_attribute *val_attr;
+		struct attr_value rm = {};
+
+		val_attr = gatt_db_get_attribute(saver->db, value_handle);
+		if (val_attr)
+			gatt_db_attribute_read(val_attr, 0, BT_ATT_OP_READ_REQ,
+						NULL, attr_read_value_cb, &rm);
+		if (rm.value && rm.length) {
+			char *hex = val2str(rm.value, rm.length);
+
+			sprintf(vhandle, "%04hx", value_handle);
+			g_key_file_set_string(key_file, REPORT_MAP_GROUP,
+							vhandle, hex);
+			g_free(hex);
+		}
+	}
 
 	/* Store Database Hash  value if available */
 	bt_uuid16_create(&hash_uuid, GATT_CHARAC_DB_HASH);
@@ -508,6 +622,7 @@ void btd_settings_gatt_db_store(struct gatt_db *db, const char *filename)
 
 	/* Remove current attributes since it might have changed */
 	g_key_file_remove_group(key_file, "Attributes", NULL);
+	g_key_file_remove_group(key_file, REPORT_MAP_GROUP, NULL);
 
 	saver.key_file = key_file;
 	saver.db = db;
