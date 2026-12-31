@@ -699,11 +699,15 @@ static void set_report_reply(struct bt_hog *hog, uint8_t status)
 static void set_report_cb(bool success, uint8_t att_ecode, void *user_data)
 {
 	struct bt_hog *hog = user_data;
+	uint8_t status = 0;
 
-	if (!success)
+	if (!success) {
 		DBG(hog, "Error setting Report value: 0x%02x", att_ecode);
+		/* A local failure has no ATT error code */
+		status = att_ecode ? : EIO;
+	}
 
-	set_report_reply(hog, success ? 0 : att_ecode);
+	set_report_reply(hog, status);
 }
 
 static void set_report(struct uhid_event *ev, void *user_data)
@@ -778,7 +782,8 @@ static void get_report_cb(bool success, uint8_t att_ecode,
 
 	if (!success) {
 		DBG(hog, "Error reading Report value: 0x%02x", att_ecode);
-		status = att_ecode;
+		/* A local failure has no ATT error code */
+		status = att_ecode ? : EIO;
 	} else if (!length) {
 		DBG(hog, "Error reading Report, length %d", length);
 		status = EIO;

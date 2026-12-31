@@ -2796,13 +2796,14 @@ static bool match_req_id(const void *a, const void *b)
 	return req->id == id;
 }
 
+static void start_next_long_write(struct bt_gatt_client *client);
+
 static void cancel_long_write_cb(uint8_t opcode, const void *pdu, uint16_t len,
 								void *user_data)
 {
 	struct bt_gatt_client *client = user_data;
 
-	if (queue_isempty(client->long_write_queue))
-		client->in_long_write = false;
+	start_next_long_write(client);
 }
 
 static bool cancel_long_write_req(struct bt_gatt_client *client,
@@ -2815,8 +2816,14 @@ static bool cancel_long_write_req(struct bt_gatt_client *client,
 	 * has been sent so far.Let's just remove if from the queue.
 	 * Otherwise execute write needs to be send.
 	 */
-	if (!req->att_id)
-		return queue_remove(client->long_write_queue, req);
+	if (!req->att_id) {
+		if (!queue_remove(client->long_write_queue, req))
+			return false;
+
+		/* Drop the reference held by the queue */
+		request_unref(req);
+		return true;
+	}
 
 	return !!bt_att_send(client->att, BT_ATT_OP_EXEC_WRITE_REQ, &pdu,
 							sizeof(pdu),
@@ -3343,6 +3350,56 @@ done:
 		op->callback(success, att_ecode, op->user_data);
 }
 
+struct write_long_value_op {
+	bt_gatt_client_callback_t callback;
+	void *user_data;
+	bt_gatt_client_destroy_func_t destroy;
+};
+
+static void write_long_value_cb(bool success, bool reliable_error,
+					uint8_t att_ecode, void *user_data)
+{
+	struct write_long_value_op *op = user_data;
+
+	if (op->callback)
+		op->callback(success, att_ecode, op->user_data);
+}
+
+static void write_long_value_op_free(void *data)
+{
+	struct write_long_value_op *op = data;
+
+	if (op->destroy)
+		op->destroy(op->user_data);
+
+	free(op);
+}
+
+static unsigned int write_long_value(struct bt_gatt_client *client,
+					uint16_t value_handle,
+					const uint8_t *value, uint16_t length,
+					bt_gatt_client_callback_t callback,
+					void *user_data,
+					bt_gatt_client_destroy_func_t destroy)
+{
+	struct write_long_value_op *op;
+	unsigned int id;
+
+	op = new0(struct write_long_value_op, 1);
+	op->callback = callback;
+	op->user_data = user_data;
+	op->destroy = destroy;
+
+	id = bt_gatt_client_write_long_value(client, false, value_handle, 0,
+						value, length,
+						write_long_value_cb, op,
+						write_long_value_op_free);
+	if (!id)
+		free(op);
+
+	return id;
+}
+
 unsigned int bt_gatt_client_write_value(struct bt_gatt_client *client,
 					uint16_t value_handle,
 					const uint8_t *value, uint16_t length,
@@ -3352,11 +3409,20 @@ unsigned int bt_gatt_client_write_value(struct bt_gatt_client *client,
 {
 	struct request *req;
 	struct write_op *op;
-	uint8_t *pdu = newa(uint8_t, 2 + length);
-	struct iovec iov = { pdu, 0 };
+	struct iovec iov = { };
 
 	if (!client)
 		return 0;
+
+	/*
+	 * A Write Request carries at most ATT_MTU - 3 octets of value, write
+	 * longer values with Prepare Write and Execute Write.
+	 */
+	if (length > bt_gatt_client_get_mtu(client) - 3)
+		return write_long_value(client, value_handle, value, length,
+						callback, user_data, destroy);
+
+	iov.iov_base = newa(uint8_t, 2 + length);
 
 	op = new0(struct write_op, 1);
 
@@ -3439,12 +3505,27 @@ static void handle_next_prep_write(struct request *req)
 	util_iov_push_le16(&iov, op->offset + op->index);
 	util_iov_push_mem(&iov, op->cur_length, op->value + op->index);
 
-	err = bt_att_resend(op->client->att, req->att_id,
+	/*
+	 * A queued long write has no ATT request yet: its first Prepare Write
+	 * is a new request, the following ones are sent in its place.
+	 */
+	if (!req->att_id) {
+		req->att_id = bt_att_send(op->client->att,
 						BT_ATT_OP_PREP_WRITE_REQ,
 						iov.iov_base, iov.iov_len,
 						prepare_write_cb,
 						request_ref(req),
 						request_unref);
+		err = !req->att_id;
+	} else {
+		err = bt_att_resend(op->client->att, req->att_id,
+						BT_ATT_OP_PREP_WRITE_REQ,
+						iov.iov_base, iov.iov_len,
+						prepare_write_cb,
+						request_ref(req),
+						request_unref);
+	}
+
 	if (err) {
 		request_unref(req);
 		success = false;
@@ -3492,6 +3573,13 @@ static void execute_write_cb(uint8_t opcode, const void *pdu, uint16_t length,
 	struct long_write_op *op = req->data;
 	bool success = op->success;
 	uint8_t att_ecode = op->att_ecode;
+
+	/*
+	 * The write has been canceled: the Execute Write sent to cancel it
+	 * starts the next long write.
+	 */
+	if (req->removed)
+		return;
 
 	if (opcode == BT_ATT_OP_ERROR_RSP) {
 		success = false;
@@ -3557,6 +3645,13 @@ static void prepare_write_cb(uint8_t opcode, const void *pdu, uint16_t length,
 	bool reliable_error = false;
 	uint8_t att_ecode = 0;
 	uint16_t next_index;
+
+	/*
+	 * The write has been canceled: stop here, the Execute Write sent to
+	 * cancel it discards the prepared values.
+	 */
+	if (req->removed)
+		return;
 
 	if (opcode == BT_ATT_OP_ERROR_RSP) {
 		success = false;

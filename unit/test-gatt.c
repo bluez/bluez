@@ -1224,6 +1224,123 @@ static const struct test_step test_long_write_12 = {
 	.length = 0x03
 };
 
+/*
+ * A value longer than ATT_MTU - 3 octets given to bt_gatt_client_write_value
+ * is written with Prepare Write and Execute Write.
+ */
+static const struct test_step test_write_long_value_1 = {
+	.handle = 0x0007,
+	.func = test_write,
+	.expected_att_ecode = 0,
+	.value = long_data_2,
+	.length = sizeof(long_data_2)
+};
+
+static const uint8_t long_data_2_prep_req[512] = {
+	0x16, 0x07, 0x00, 0x00, 0x00, [5 ... 511] = 0xff
+};
+
+static const uint8_t long_data_2_prep_rsp[512] = {
+	0x17, 0x07, 0x00, 0x00, 0x00, [5 ... 511] = 0xff
+};
+
+static const uint8_t write_data_2[] = {0x04, 0x05, 0x06};
+
+static unsigned int long_write_pending;
+static unsigned int long_write_destroyed;
+
+static void test_long_write_done_cb(bool success, bool reliable_error,
+					uint8_t att_ecode, void *user_data)
+{
+	struct context *context = user_data;
+
+	g_assert(success);
+	g_assert(long_write_pending);
+
+	if (!--long_write_pending)
+		context_quit(context);
+}
+
+static void test_long_write_canceled_cb(bool success, bool reliable_error,
+					uint8_t att_ecode, void *user_data)
+{
+	g_assert_not_reached();
+}
+
+static void test_long_write_destroy(void *user_data)
+{
+	long_write_destroyed++;
+}
+
+static void test_long_write_queued(struct context *context)
+{
+	const struct test_step *step = context->data->step;
+
+	long_write_pending = 2;
+
+	g_assert(bt_gatt_client_write_long_value(context->client, false,
+				step->handle, 0, write_data_1,
+				sizeof(write_data_1), test_long_write_done_cb,
+				context, NULL));
+	/* Queued until the first long write completes */
+	g_assert(bt_gatt_client_write_long_value(context->client, false,
+				step->handle, 0, write_data_2,
+				sizeof(write_data_2), test_long_write_done_cb,
+				context, NULL));
+}
+
+static const struct test_step test_long_write_queued_1 = {
+	.handle = 0x0007,
+	.func = test_long_write_queued,
+};
+
+static void test_long_write_cancel(struct context *context)
+{
+	const struct test_step *step = context->data->step;
+	unsigned int sent_id, queued_id;
+
+	long_write_pending = 1;
+	long_write_destroyed = 0;
+
+	sent_id = bt_gatt_client_write_long_value(context->client, false,
+				step->handle, 0, write_data_1,
+				sizeof(write_data_1),
+				test_long_write_canceled_cb, context,
+				test_long_write_destroy);
+	g_assert(sent_id);
+
+	g_assert(bt_gatt_client_write_long_value(context->client, false,
+				step->handle, 0, write_data_2,
+				sizeof(write_data_2), test_long_write_done_cb,
+				context, NULL));
+
+	queued_id = bt_gatt_client_write_long_value(context->client, false,
+				step->handle, 0, write_data_1,
+				sizeof(write_data_1),
+				test_long_write_canceled_cb, context,
+				test_long_write_destroy);
+	g_assert(queued_id);
+
+	/*
+	 * Cancel the long write whose Prepare Write has been sent, and a
+	 * queued one: the queued long write in between is written once the
+	 * Execute Write discarding the prepared value completes.
+	 */
+	g_assert(bt_gatt_client_cancel(context->client, sent_id));
+	g_assert(bt_gatt_client_cancel(context->client, queued_id));
+}
+
+static void test_long_write_cancel_post(struct context *context)
+{
+	g_assert_cmpint(long_write_destroyed, ==, 2);
+}
+
+static const struct test_step test_long_write_cancel_1 = {
+	.handle = 0x0007,
+	.func = test_long_write_cancel,
+	.post_func = test_long_write_cancel_post,
+};
+
 static void test_reliable_write_cb(bool success, bool reliable_error,
 					uint8_t att_ecode, void *user_data)
 {
@@ -4686,6 +4803,42 @@ int main(int argc, char *argv[])
 				0xff, 0xff, 0xff, 0xff, 0xff),
 			raw_pdu(0x17, 0x07, 0x00, 0xfb, 0x01,
 				0xff, 0xff, 0xff, 0xff, 0xff),
+			raw_pdu(0x18, 0x01),
+			raw_pdu(0x19));
+
+	define_test_client("/robustness/write-value-long", test_client,
+			service_db_1, &test_write_long_value_1,
+			SERVICE_DATA_1_PDUS,
+			array_pdu(long_data_2_prep_req),
+			array_pdu(long_data_2_prep_rsp),
+			raw_pdu(0x16, 0x07, 0x00, 0xfb, 0x01,
+				0xff, 0xff, 0xff, 0xff, 0xff),
+			raw_pdu(0x17, 0x07, 0x00, 0xfb, 0x01,
+				0xff, 0xff, 0xff, 0xff, 0xff),
+			raw_pdu(0x18, 0x01),
+			raw_pdu(0x19));
+
+	define_test_client("/robustness/long-write-queued", test_client,
+			service_db_1, &test_long_write_queued_1,
+			SERVICE_DATA_1_PDUS,
+			raw_pdu(0x16, 0x07, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03),
+			raw_pdu(0x17, 0x07, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03),
+			raw_pdu(0x18, 0x01),
+			raw_pdu(0x19),
+			raw_pdu(0x16, 0x07, 0x00, 0x00, 0x00, 0x04, 0x05, 0x06),
+			raw_pdu(0x17, 0x07, 0x00, 0x00, 0x00, 0x04, 0x05, 0x06),
+			raw_pdu(0x18, 0x01),
+			raw_pdu(0x19));
+
+	define_test_client("/robustness/long-write-cancel", test_client,
+			service_db_1, &test_long_write_cancel_1,
+			SERVICE_DATA_1_PDUS,
+			raw_pdu(0x16, 0x07, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03),
+			raw_pdu(0x17, 0x07, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03),
+			raw_pdu(0x18, 0x00),
+			raw_pdu(0x19),
+			raw_pdu(0x16, 0x07, 0x00, 0x00, 0x00, 0x04, 0x05, 0x06),
+			raw_pdu(0x17, 0x07, 0x00, 0x00, 0x00, 0x04, 0x05, 0x06),
 			raw_pdu(0x18, 0x01),
 			raw_pdu(0x19));
 
