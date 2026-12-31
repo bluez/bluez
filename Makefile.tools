@@ -92,6 +92,7 @@ noinst_PROGRAMS += emulator/btvirt emulator/b1ee emulator/hfp \
 					tools/smp-tester tools/hci-tester \
 					tools/rfcomm-tester tools/bnep-tester \
 					tools/userchan-tester tools/iso-tester \
+					tools/pa-tester \
 					tools/mesh-tester tools/ioctl-tester \
 					tools/6lowpan-tester
 
@@ -227,6 +228,16 @@ tools_iso_tester_SOURCES = tools/iso-tester.c \
 				emulator/bthost.h emulator/bthost.c \
 				emulator/smp.c
 tools_iso_tester_LDADD = lib/libbluetooth-internal.la \
+				src/libshared-mainloop.la
+
+tools_pa_tester_SOURCES = tools/pa-tester.c \
+				tools/tester-io.h tools/tester-io.c monitor/bt.h \
+				emulator/hciemu.h emulator/hciemu.c \
+				emulator/vhci.h emulator/vhci.c \
+				emulator/btdev.h emulator/btdev.c \
+				emulator/bthost.h emulator/bthost.c \
+				emulator/smp.c
+tools_pa_tester_LDADD = lib/libbluetooth-internal.la \
 				src/libshared-mainloop.la
 
 tools_ioctl_tester_SOURCES = tools/ioctl-tester.c monitor/bt.h \

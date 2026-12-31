@@ -39,6 +39,7 @@ extern "C" {
 #define BTPROTO_HIDP	6
 #define BTPROTO_AVDTP	7
 #define BTPROTO_ISO	8
+#define BTPROTO_PA	9
 
 #define SOL_HCI		0
 #define SOL_L2CAP	6
@@ -373,6 +374,9 @@ enum {
 #define BT_ISO_BASE		20
 
 #define BT_PKT_SEQNUM		22
+
+#define BT_PA_PARAMS		23
+#define BT_PA_ADV_DATA		24
 
 #define BT_SCM_PKT_SEQNUM	0x05
 

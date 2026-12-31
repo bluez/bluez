@@ -10809,28 +10809,75 @@ static const uint8_t read_exp_feat_param_success_index_none_debug[] = {
 	0x00, 0x00, 0x00, 0x00,			/* Flags */
 };
 
+/* Kernels with the periodic advertising sockets have the PA Socket feature
+ * (8268b0a5-0073-4844-8342-88faa9d82204) behind the ISO Socket feature.
+ * Accept a kernel with and without it.
+ */
+static const uint8_t read_exp_feat_pa_socket[] = {
+	0x04, 0x22, 0xd8, 0xa9, 0xfa, 0x88,	/* UUID - PA Socket */
+	0x42, 0x83, 0x44, 0x48, 0x73, 0x00,
+	0xa5, 0xb0, 0x68, 0x82,
+	0x00, 0x00, 0x00, 0x00,			/* Flags */
+};
+
+/* tail: the octets of the features behind the ISO Socket feature */
+static const void *read_exp_feat_expect(const void *param, uint16_t param_len,
+					const uint8_t *expect,
+					uint16_t expect_len,
+					const uint8_t *debug,
+					uint16_t debug_len, uint16_t tail,
+					uint16_t *len)
+{
+	/* The count and up to six features of 20 octets */
+	static uint8_t buf[2 + 6 * 20];
+	const uint16_t feat_len = sizeof(read_exp_feat_pa_socket);
+	const uint8_t *rsp = param;
+	uint16_t pos;
+
+	/* The Debug feature is the first one */
+	if (param_len >= 18 && !memcmp(&rsp[2], &debug[2], 16)) {
+		expect = debug;
+		expect_len = debug_len;
+	}
+
+	if (param_len != expect_len + feat_len) {
+		*len = expect_len;
+		return expect;
+	}
+
+	pos = expect_len - tail;
+
+	memcpy(buf, expect, pos);
+	memcpy(&buf[pos], read_exp_feat_pa_socket, feat_len);
+	memcpy(&buf[pos + feat_len], &expect[pos], tail);
+	buf[0]++;
+
+	*len = expect_len + feat_len;
+
+	return buf;
+}
+
 static const void *read_exp_feat_success_expect(const void *param,
 					uint16_t param_len, uint16_t *len)
 {
-	if (param_len == sizeof(read_exp_feat_param_success_debug)) {
-		*len = sizeof(read_exp_feat_param_success_debug);
-		return read_exp_feat_param_success_debug;
-	}
-
-	*len = sizeof(read_exp_feat_param_success);
-	return read_exp_feat_param_success;
+	/* The Mesh feature is behind the ISO Socket feature */
+	return read_exp_feat_expect(param, param_len,
+				read_exp_feat_param_success,
+				sizeof(read_exp_feat_param_success),
+				read_exp_feat_param_success_debug,
+				sizeof(read_exp_feat_param_success_debug),
+				20, len);
 }
 
 static const void *read_exp_feat_success_index_none_expect(const void *param,
 					uint16_t param_len, uint16_t *len)
 {
-	if (param_len == sizeof(read_exp_feat_param_success_index_none_debug)) {
-		*len = sizeof(read_exp_feat_param_success_index_none_debug);
-		return read_exp_feat_param_success_index_none_debug;
-	}
-
-	*len = sizeof(read_exp_feat_param_success_index_none);
-	return read_exp_feat_param_success_index_none;
+	return read_exp_feat_expect(param, param_len,
+			read_exp_feat_param_success_index_none,
+			sizeof(read_exp_feat_param_success_index_none),
+			read_exp_feat_param_success_index_none_debug,
+			sizeof(read_exp_feat_param_success_index_none_debug),
+			0, len);
 }
 
 static const struct generic_data read_exp_feat_success = {
