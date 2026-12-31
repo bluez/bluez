@@ -700,6 +700,9 @@ struct iso_client_data {
 	bool big;
 	bool terminate;
 
+	/* Power off the controller while the BIG is there */
+	bool power_off;
+
 	/* Enable BT_PKT_SEQNUM for RX packet sequence numbers */
 	bool pkt_seqnum;
 
@@ -2142,6 +2145,17 @@ static const struct iso_client_data bcast_1_1_16_2_1_send = {
 	.bcast = true,
 	.base = base_lc3_16_2_1,
 	.base_len = sizeof(base_lc3_16_2_1),
+};
+
+/* Power off ends the BIG and its periodic advertising before the sets */
+static const struct iso_client_data bcast_1_1_16_2_1_power_off = {
+	.qos = QOS_OUT_1_1_16_2_1,
+	.expect_err = 0,
+	.send = &send_16_2_1,
+	.bcast = true,
+	.base = base_lc3_16_2_1,
+	.base_len = sizeof(base_lc3_16_2_1),
+	.power_off = true,
 };
 
 static const struct iso_client_data bcast_16_2_1_send_sid = {
@@ -3825,6 +3839,94 @@ static void iso_send_data(struct test_data *data, struct tester_io *io)
 	data->step++;
 }
 
+static bool big_terminated;
+static bool pa_disabled;
+static bool sets_before_pa;
+
+static bool hook_term_big(const void *msg, uint16_t len, void *user_data)
+{
+	big_terminated = true;
+
+	return true;
+}
+
+/* The periodic advertising of a BIG is disabled after the BIG is terminated */
+static bool hook_pa_disable(const void *msg, uint16_t len, void *user_data)
+{
+	const struct bt_hci_cmd_le_set_pa_enable *cmd = msg;
+
+	if (len == sizeof(*cmd) && !cmd->enable && big_terminated)
+		pa_disabled = true;
+
+	return true;
+}
+
+/* LE Clear Advertising Sets is refused while periodic advertising is enabled
+ * (Core, Vol 4, Part E, 7.8.60)
+ */
+static bool hook_clear_adv_sets(const void *msg, uint16_t len,
+							void *user_data)
+{
+	if (!pa_disabled)
+		sets_before_pa = true;
+
+	return true;
+}
+
+static void power_off_callback(uint8_t status, uint16_t length,
+					const void *param, void *user_data)
+{
+	tester_print("Set Powered off: %s (0x%02x)", mgmt_errstr(status),
+								status);
+
+	if (status != MGMT_STATUS_SUCCESS) {
+		tester_test_failed();
+		return;
+	}
+
+	if (!big_terminated) {
+		tester_warn("BIG not terminated");
+		tester_test_failed();
+		return;
+	}
+
+	if (!pa_disabled) {
+		tester_warn("Periodic advertising not disabled after the BIG");
+		tester_test_failed();
+		return;
+	}
+
+	if (sets_before_pa) {
+		tester_warn("Sets cleared with periodic advertising enabled");
+		tester_test_failed();
+		return;
+	}
+
+	tester_test_passed();
+}
+
+static void power_off(struct test_data *data)
+{
+	unsigned char param[] = { 0x00 };
+
+	big_terminated = false;
+	pa_disabled = false;
+	sets_before_pa = false;
+
+	hciemu_add_hook(data->hciemu, HCIEMU_HOOK_PRE_CMD,
+				BT_HCI_CMD_LE_TERM_BIG, hook_term_big, NULL);
+	hciemu_add_hook(data->hciemu, HCIEMU_HOOK_PRE_CMD,
+				BT_HCI_CMD_LE_SET_PA_ENABLE, hook_pa_disable,
+				NULL);
+	hciemu_add_hook(data->hciemu, HCIEMU_HOOK_PRE_CMD,
+				BT_HCI_CMD_LE_CLEAR_ADV_SETS,
+				hook_clear_adv_sets, NULL);
+
+	mgmt_send(data->mgmt, MGMT_OP_SET_POWERED, data->mgmt_index,
+				sizeof(param), param, power_off_callback,
+				NULL, NULL);
+}
+
 static bool iso_pollout(struct tester_io *io, uint32_t cond,
 				void *user_data)
 {
@@ -3855,6 +3957,18 @@ static bool iso_pollout(struct tester_io *io, uint32_t cond,
 	if (isodata->bcast) {
 		if (isodata->past)
 			return false;
+
+		if (isodata->power_off) {
+			/* Keep the socket, and with it the BIG */
+			if (!data->io_queue)
+				data->io_queue = queue_new();
+
+			queue_push_tail(data->io_queue, tester_io_ref(io));
+
+			power_off(data);
+			return false;
+		}
+
 		tester_test_passed();
 		return false;
 	}
@@ -5752,6 +5866,10 @@ int main(int argc, char *argv[])
 							&bcast_1_1_16_2_1_send,
 							setup_powered,
 							test_bcast);
+	test_iso("ISO Broadcaster Power Off - Success",
+						&bcast_1_1_16_2_1_power_off,
+						setup_powered,
+						test_bcast);
 	test_iso("ISO Broadcaster SID auto - Success", &bcast_16_2_1_send_sid,
 							setup_powered,
 							test_bcast);
