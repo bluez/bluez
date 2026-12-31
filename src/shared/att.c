@@ -1660,7 +1660,7 @@ unsigned int bt_att_register_exchange(struct bt_att *att,
 	mtu->id = att->next_reg_id++;
 
 	if (!queue_push_tail(att->exchange_list, mtu)) {
-		free(att);
+		free(mtu);
 		return 0;
 	}
 
