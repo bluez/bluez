@@ -8100,7 +8100,7 @@ static bool link_connected(struct btd_adapter *adapter,
 	return connected;
 }
 
-static void adapter_remove_connection(struct btd_adapter *adapter,
+static bool adapter_remove_connection(struct btd_adapter *adapter,
 						struct btd_device *device,
 						uint8_t bdaddr_type,
 						uint8_t reason,
@@ -8115,8 +8115,11 @@ static void adapter_remove_connection(struct btd_adapter *adapter,
 
 	if (!g_slist_find(adapter->connections, device)) {
 		btd_error(adapter->dev_id, "No matching connection for device");
-		return;
+		return false;
 	}
+
+	if (!btd_device_bdaddr_type_connected(device, bdaddr_type))
+		return false;
 
 	device_remove_connection(device, bdaddr_type, &remove_device, reason);
 
@@ -8126,7 +8129,7 @@ static void adapter_remove_connection(struct btd_adapter *adapter,
 
 	/* If another bearer is still connected */
 	if (btd_device_bearer_is_connected(device))
-		return;
+		return true;
 
 	adapter->connections = g_slist_remove(adapter->connections, device);
 
@@ -8139,6 +8142,8 @@ static void adapter_remove_connection(struct btd_adapter *adapter,
 		if (removed)
 			*removed = true;
 	}
+
+	return true;
 }
 
 static void adapter_stop(struct btd_adapter *adapter)
@@ -9141,13 +9146,18 @@ static void dev_disconnected(struct btd_adapter *adapter,
 	if (device) {
 		bool removed;
 
+		if (!btd_device_bdaddr_type_connected(device, addr->type))
+			return;
+
 		/* The device connected again before this was processed: its
 		 * pending requests belong to the new link.
 		 */
 		reconnected = link_connected(adapter, device, addr->type);
 
-		adapter_remove_connection(adapter, device, addr->type, reason,
-						&removed);
+		if (!adapter_remove_connection(adapter, device, addr->type,
+							reason, &removed))
+			return;
+
 		/* No need to continue if device was removed from the adapter,
 		 * as it will be freed and the disconnect notify will be called
 		 * in the device free callback.
