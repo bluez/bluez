@@ -2747,13 +2747,29 @@ static void print_smp_key_dist(const char *label, uint8_t dist)
 	print_field("%s: %s(0x%2.2x)", label, str, dist);
 }
 
+static void print_smp_pairing_features(uint16_t cid, uint8_t io_capa,
+					uint8_t oob_data, uint8_t auth_req)
+{
+	/* Core, Vol 3, Part H, sections 3.5.1 and 3.5.2 */
+	if (cid == 0x0007) {
+		print_field("IO capability: Reserved (0x%2.2x)", io_capa);
+		print_field("OOB data: Reserved (0x%2.2x)", oob_data);
+		print_field("Authentication requirement: %s (0x%2.2x)",
+				auth_req & 0x20 ? "CT2" : "No CT2", auth_req);
+		return;
+	}
+
+	print_smp_io_capa(io_capa);
+	print_smp_oob_data(oob_data);
+	print_smp_auth_req(auth_req);
+}
+
 static void smp_pairing_request(const struct l2cap_frame *frame)
 {
 	const struct bt_l2cap_smp_pairing_request *pdu = frame->data;
 
-	print_smp_io_capa(pdu->io_capa);
-	print_smp_oob_data(pdu->oob_data);
-	print_smp_auth_req(pdu->auth_req);
+	print_smp_pairing_features(frame->cid, pdu->io_capa, pdu->oob_data,
+								pdu->auth_req);
 
 	print_field("Max encryption key size: %d", pdu->max_key_size);
 	print_smp_key_dist("Initiator key distribution", pdu->init_key_dist);
@@ -2764,9 +2780,8 @@ static void smp_pairing_response(const struct l2cap_frame *frame)
 {
 	const struct bt_l2cap_smp_pairing_response *pdu = frame->data;
 
-	print_smp_io_capa(pdu->io_capa);
-	print_smp_oob_data(pdu->oob_data);
-	print_smp_auth_req(pdu->auth_req);
+	print_smp_pairing_features(frame->cid, pdu->io_capa, pdu->oob_data,
+								pdu->auth_req);
 
 	print_field("Max encryption key size: %d", pdu->max_key_size);
 	print_smp_key_dist("Initiator key distribution", pdu->init_key_dist);
